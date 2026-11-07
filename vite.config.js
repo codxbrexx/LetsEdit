@@ -21,6 +21,21 @@ export default defineConfig({
           }
         });
       }
+    },
+    {
+      name: 'strip-stylesheet-crossorigin',
+      transformIndexHtml: {
+        order: 'post',
+        handler(html) {
+          // Remove crossorigin attribute from same-origin stylesheet links to prevent
+          // Chrome preload credentials mode mismatch:
+          // "A preload for '...' is found, but is not used because the request credentials mode does not match. Consider taking a look at crossorigin attribute."
+          return html
+            .replace(/<link\s+rel="stylesheet"\s+crossorigin(?:\s*=\s*["'][^"']*["'])?\s+href="([^"]+)">/gi, '<link rel="stylesheet" href="$1">')
+            .replace(/<link\s+rel="stylesheet"\s+href="([^"]+)"\s+crossorigin(?:\s*=\s*["'][^"']*["'])?>/gi, '<link rel="stylesheet" href="$1">')
+            .replace(/<link\s+crossorigin(?:\s*=\s*["'][^"']*["'])?\s+rel="stylesheet"\s+href="([^"]+)">/gi, '<link rel="stylesheet" href="$1">');
+        }
+      }
     }
   ],
   server: {

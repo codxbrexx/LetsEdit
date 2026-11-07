@@ -35,7 +35,11 @@ export class CanvasManager {
     this.currentPageNumber = 1;
 
     // Load all 150+ Google Fonts into document head for pixel-perfect editing fidelity
-    loadAllEditorFonts();
+    if (typeof loadAllEditorFonts === 'function') {
+      loadAllEditorFonts();
+    } else if (typeof window !== 'undefined' && typeof window.loadAllEditorFonts === 'function') {
+      window.loadAllEditorFonts();
+    }
 
     this.bindGlobalEvents();
   }

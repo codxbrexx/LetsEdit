@@ -24,7 +24,12 @@ export function prerenderRoutes() {
     return;
   }
 
-  const baseHtml = fs.readFileSync(baseHtmlPath, 'utf-8');
+  const rawBaseHtml = fs.readFileSync(baseHtmlPath, 'utf-8');
+  // Guarantee stylesheet links do not have crossorigin attribute causing Chrome credentials mode mismatch
+  const baseHtml = rawBaseHtml
+    .replace(/<link\s+rel="stylesheet"\s+crossorigin(?:\s*=\s*["'][^"']*["'])?\s+href="([^"]+)">/gi, '<link rel="stylesheet" href="$1">')
+    .replace(/<link\s+rel="stylesheet"\s+href="([^"]+)"\s+crossorigin(?:\s*=\s*["'][^"']*["'])?>/gi, '<link rel="stylesheet" href="$1">')
+    .replace(/<link\s+crossorigin(?:\s*=\s*["'][^"']*["'])?\s+rel="stylesheet"\s+href="([^"]+)">/gi, '<link rel="stylesheet" href="$1">');
   let count = 0;
 
   // 1. Prerender Homepage (dist/index.html) with full semantic landing HTML & h1

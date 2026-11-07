@@ -337,7 +337,16 @@ export function getCssFontFamily(fontId) {
 export function buildGoogleFontsUrl(fontIds) {
   const webFonts = fontIds
     .filter(id => FONT_MAP[id] && FONT_MAP[id].category !== 'system')
-    .map(id => FONT_MAP[id].family.replace(/\s+/g, '+') + ':wght@300;400;500;600;700;900');
+    .map(id => {
+      const rec = FONT_MAP[id];
+      const fam = rec.family.replace(/\s+/g, '+');
+      // Body fonts (sans-serif and serif) support standard regular and bold weights
+      if (rec.category === 'sans-serif' || rec.category === 'serif') {
+        return `${fam}:wght@400;700`;
+      }
+      // Display, handwriting, and decorative fonts typically support regular (400)
+      return `${fam}:wght@400`;
+    });
   if (webFonts.length === 0) return null;
   return `https://fonts.googleapis.com/css2?${webFonts.map(f => `family=${f}`).join('&')}&display=swap`;
 }
@@ -352,20 +361,32 @@ const _loadedFontUrls = new Set();
  */
 export function loadAllEditorFonts() {
   if (typeof document === 'undefined') return;
-  const allIds = FONT_CATALOG.filter(f => f.category !== 'system').map(f => f.id);
-  // Split into batches of 20 to stay within URL length limits
-  const BATCH = 20;
-  for (let i = 0; i < allIds.length; i += BATCH) {
-    const batchUrl = buildGoogleFontsUrl(allIds.slice(i, i + BATCH));
-    if (batchUrl && !_loadedFontUrls.has(batchUrl)) {
-      _loadedFontUrls.add(batchUrl);
-      const link = document.createElement('link');
-      link.rel = 'stylesheet';
-      link.href = batchUrl;
-      link.crossOrigin = 'anonymous';
-      document.head.appendChild(link);
+  try {
+    const allIds = FONT_CATALOG.filter(f => f.category !== 'system').map(f => f.id);
+    // Split into batches of 20 to stay within URL length limits
+    const BATCH = 20;
+    for (let i = 0; i < allIds.length; i += BATCH) {
+      const batchUrl = buildGoogleFontsUrl(allIds.slice(i, i + BATCH));
+      if (batchUrl && !_loadedFontUrls.has(batchUrl)) {
+        _loadedFontUrls.add(batchUrl);
+        const link = document.createElement('link');
+        link.rel = 'stylesheet';
+        link.href = batchUrl;
+        link.crossOrigin = 'anonymous';
+        document.head.appendChild(link);
+      }
     }
+  } catch (err) {
+    console.warn('[FontRegistry] Non-critical font preload notice:', err);
   }
+}
+
+// Universal browser global attachment
+if (typeof window !== 'undefined') {
+  window.loadAllEditorFonts = loadAllEditorFonts;
+  window.populateFontSelect = populateFontSelect;
+  window.getCssFontFamily = getCssFontFamily;
+  window.buildGoogleFontsUrl = buildGoogleFontsUrl;
 }
 
 // ─── 4. TTF Fetching for pdf-lib (vector export) ─────────────────────────────
@@ -433,7 +454,22 @@ export async function fetchFontBytes(fontId) {
 
 // ─── 5. Standard PDF Font Fallback Map ──────────────────────────────────────
 
-import { StandardFonts } from 'pdf-lib';
+export const StandardFonts = {
+  Courier: 'Courier',
+  CourierBold: 'Courier-Bold',
+  CourierOblique: 'Courier-Oblique',
+  CourierBoldOblique: 'Courier-BoldOblique',
+  Helvetica: 'Helvetica',
+  HelveticaBold: 'Helvetica-Bold',
+  HelveticaOblique: 'Helvetica-Oblique',
+  HelveticaBoldOblique: 'Helvetica-BoldOblique',
+  TimesRoman: 'Times-Roman',
+  TimesRomanBold: 'Times-Bold',
+  TimesRomanItalic: 'Times-Italic',
+  TimesRomanBoldItalic: 'Times-BoldItalic',
+  Symbol: 'Symbol',
+  ZapfDingbats: 'ZapfDingbats',
+};
 
 /**
  * Maps a canonical font ID to the closest pdf-lib StandardFont enum for fallback.

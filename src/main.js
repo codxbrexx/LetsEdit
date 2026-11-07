@@ -570,8 +570,15 @@ class App {
 
     // Initialize 150+ font catalog and preload Google Fonts
     const fontFamilySel = document.getElementById('prop-font-family');
-    if (fontFamilySel) populateFontSelect(fontFamilySel, 'Helvetica');
-    loadAllEditorFonts();
+    if (fontFamilySel) {
+      if (typeof populateFontSelect === 'function') populateFontSelect(fontFamilySel, 'Helvetica');
+      else if (typeof window !== 'undefined' && typeof window.populateFontSelect === 'function') window.populateFontSelect(fontFamilySel, 'Helvetica');
+    }
+    if (typeof loadAllEditorFonts === 'function') {
+      loadAllEditorFonts();
+    } else if (typeof window !== 'undefined' && typeof window.loadAllEditorFonts === 'function') {
+      window.loadAllEditorFonts();
+    }
 
     const formatWrap = document.getElementById('prop-format-wrap');
     const highlightWrap = document.getElementById('prop-highlight-wrap');
