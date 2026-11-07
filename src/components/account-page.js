@@ -22,6 +22,7 @@ export class AccountPage {
     this.codeTab = 'curl'; // 'curl' | 'js' | 'python'
     this.authMode = 'login'; // 'login' | 'register'
     this.ssoDomains = ['@acme.com', '@enterprise.org', '@company.com', '@corp.net', '@google.com', '@microsoft.com'];
+    this.selectedEndpoint = 'merge';
 
     if (typeof document !== 'undefined') {
       this.init();

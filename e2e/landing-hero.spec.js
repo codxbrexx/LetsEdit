@@ -20,8 +20,8 @@ test.describe('Landing Page & Display-Height Hero', () => {
 
     // Check hero typography and actions
     await expect(page.locator('.landing-hero-title')).toContainText(/Free Online PDF Editor|Work on your PDF/i);
-    await expect(page.locator('#btn-landing-upload-pdf')).toBeVisible();
-    await expect(page.locator('#btn-landing-open-editor, #btn-landing-explore-tools').first()).toBeVisible();
+    await expect(page.locator('#btn-landing-explore-tools, #btn-landing-upload-pdf').first()).toBeVisible();
+    await expect(page.locator('#btn-landing-open-editor').first()).toBeVisible();
     await expect(page.locator('#btn-landing-scroll-cue')).toBeVisible();
   });
 

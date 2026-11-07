@@ -120,7 +120,20 @@ export class LandingPage {
   }
 
   bindEvents() {
-    // Hero Upload PDF Card actions
+    // Hero Actions: Explore Tools & Open Studio Editor
+    const exploreToolsBtn = this.container.querySelector('#btn-landing-explore-tools');
+    if (exploreToolsBtn) {
+      exploreToolsBtn.onclick = (e) => {
+        e.preventDefault();
+        const grid = this.container.querySelector('#landing-cards-grid') || this.container.querySelector('.landing-filter-rail');
+        if (grid) {
+          grid.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        } else {
+          router.navigate('/edit_pdf');
+        }
+      };
+    }
+
     const heroUploadBtn = this.container.querySelector('#btn-landing-upload-pdf');
     const heroFileInput = this.container.querySelector('#landing-hero-file-input');
     const heroBlankBtn = this.container.querySelector('#btn-landing-blank-doc');

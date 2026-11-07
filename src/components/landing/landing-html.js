@@ -321,12 +321,11 @@ export function getLandingTemplateHtml() {
               <h1 class="landing-hero-title">Free Online <span style="color: var(--primary);">PDF Editor</span> &amp; Tools</h1>
               <p class="landing-hero-subtitle">Powerful PDF &amp; Office tools to simplify your workflow — convert Word, Excel &amp; PPTX, OCR scanned pages, compare diffs, and sign with zero cloud upload.</p>
               <div class="landing-hero-actions">
-                <button class="btn landing-hero-btn-primary" id="btn-landing-upload-pdf" title="Upload a PDF and launch directly in Studio Editor">
-                  <svg width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M17 8l-5-5-5 5M12 3v12"/></svg>
-                  <span>Upload PDF to Edit</span>
+                <button class="btn landing-hero-btn-primary" id="btn-landing-explore-tools" title="Explore all 50+ PDF and Document Tools">
+                  <svg width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h7"/></svg>
+                  <span>Explore 50+ Tools</span>
                 </button>
-                <input type="file" id="landing-hero-file-input" accept="application/pdf" style="display:none;" />
-                <button class="btn landing-hero-btn-outline" id="btn-landing-open-editor">
+                <button class="btn landing-hero-btn-outline" id="btn-landing-open-editor" title="Open PDF Studio Editor">
                   <svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M12 20h9M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"></path></svg>
                   <span>Open PDF Editor</span>
                 </button>
