@@ -10,13 +10,15 @@ import { Toast } from '../toast.js';
 import { uid } from '../../utils/helpers.js';
 import { generateFontOptionsHtml } from '../../core/font-registry.js';
 import { escapeHtml } from '../../utils/pdfjs-helpers.js';
+import { cloneFormField } from '../../tools/form-tool.js';
+import { FormFieldInspector } from './form-field-inspector.js';
 
 export class SelectedAnnotationInspector {
   static render(panel) {
     const { pageNum, ann } = panel.selectedAnnotation;
     const type = ann.type || 'item';
 
-    panel.setHeading(`${type.toUpperCase()} Selected`, `<svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"></rect></svg>`);
+    panel.setHeading(type === 'form' ? FormFieldInspector.heading(ann) : `${type.toUpperCase()} Selected`, `<svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"></rect></svg>`);
 
     let specificControls = '';
 
@@ -130,6 +132,8 @@ export class SelectedAnnotationInspector {
           <input type="range" class="w-full range-sm" id="opt-selected-opacity" min="0.1" max="1" step="0.05" value="${opacity}" />
         </div>
       `;
+    } else if (type === 'form') {
+      specificControls = FormFieldInspector.html(ann);
     } else if (type === 'link') {
       const isPage = ann.targetType === 'page';
       specificControls = `
@@ -172,6 +176,9 @@ export class SelectedAnnotationInspector {
     `;
 
     // Bind selected annotation controls
+    if (type === 'form') {
+      FormFieldInspector.bind(panel.bodyEl, pageNum, ann, () => SelectedAnnotationInspector.render(panel));
+    }
     const textInp = panel.bodyEl.querySelector('#opt-selected-text');
     if (textInp) {
       textInp.oninput = (e) => {
@@ -356,7 +363,9 @@ export class SelectedAnnotationInspector {
     const dupBtn = panel.bodyEl.querySelector('#opt-btn-duplicate');
     if (dupBtn) {
       dupBtn.onclick = () => {
-        const cloned = { ...ann, id: uid(type), x: ann.x + 0.02, y: ann.y + 0.02 };
+        const cloned = type === 'form'
+          ? cloneFormField(ann)
+          : { ...ann, id: uid(type), x: Math.min(0.95, ann.x + 0.02), y: Math.min(0.95, ann.y + 0.02) };
         store.addAnnotation(pageNum, cloned);
         Toast.success('Duplicated element');
       };

@@ -6,6 +6,7 @@
 
 import { store } from '../state-store.js';
 import { uid } from '../../utils/helpers.js';
+import { cloneFormField } from '../../tools/form-tool.js';
 import { generateFontOptionsHtml } from '../font-registry.js';
 
 export class FloatingBubbleBar {
@@ -208,10 +209,13 @@ export class FloatingBubbleBar {
     if (dupBtn) {
       dupBtn.onclick = (e) => {
         e.stopPropagation();
-        const cloned = JSON.parse(JSON.stringify(ann));
-        cloned.id = uid();
-        cloned.x = (cloned.x || 0) + 16;
-        cloned.y = (cloned.y || 0) + 16;
+        // Coordinates are normalised (0..1): offset by 2% of the page, never off-page
+        const cloned = ann.type === 'form' ? cloneFormField(ann) : JSON.parse(JSON.stringify(ann));
+        if (ann.type !== 'form') {
+          cloned.id = uid(ann.type || 'annot');
+          cloned.x = Math.min(0.95, (cloned.x || 0) + 0.02);
+          cloned.y = Math.min(0.95, (cloned.y || 0) + 0.02);
+        }
         store.addAnnotation(pageNum, cloned);
       };
     }

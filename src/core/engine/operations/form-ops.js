@@ -11,6 +11,8 @@ import {
   PDFRadioGroup,
   PDFDropdown,
   PDFOptionList,
+  PDFSignature,
+  PDFName,
   StandardFonts,
   rgb
 } from 'pdf-lib';
@@ -255,9 +257,19 @@ export class FormOps {
           const selected = f.getSelected();
           value = Array.isArray(selected) ? selected : [selected];
         } catch {}
+      } else if (f instanceof PDFSignature) {
+        type = 'signature';
       } else {
         type = 'unknown';
       }
+
+      let tooltip = '';
+      let maxLength = null;
+      try {
+        const tu = f.acroField.dict.lookup(PDFName.of('TU'));
+        if (tu && typeof tu.decodeText === 'function') tooltip = tu.decodeText();
+        if (f instanceof PDFTextField) maxLength = f.getMaxLength() ?? null;
+      } catch {}
 
       // Extract geometry from AcroField widgets
       const widgets = [];
@@ -290,6 +302,8 @@ export class FormOps {
         isMultiline,
         isReadOnly,
         isRequired,
+        tooltip,
+        maxLength,
         widgets,
         pageIndex: widgets[0]?.pageIndex ?? 0
       });

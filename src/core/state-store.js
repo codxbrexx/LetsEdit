@@ -294,6 +294,12 @@ export class StateStore {
     this.notify('flatten-updated', { flattenForms: this.state.flattenForms });
   }
 
+  /** UI preferences that are not document edits (no undo step, no dirty flag): active form type, radio group. */
+  setEditorPrefs(patch = {}) {
+    const allowed = ['activeFormType', 'lastRadioGroup'];
+    Object.keys(patch).forEach((k) => { if (allowed.includes(k)) this.state[k] = patch[k]; });
+  }
+
   getAnnotations(pageNum) {
     if (!this.state.annotations[pageNum]) {
       this.state.annotations[pageNum] = [];

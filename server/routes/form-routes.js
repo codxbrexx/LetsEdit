@@ -6,10 +6,13 @@
  * 3. POST /api/forms/export-data  - Export form data to XFDF, FDF, JSON, or CSV
  * 4. POST /api/forms/import-data  - Ingest XFDF, FDF, JSON, or CSV data into target PDF
  * 5. GET  /api/forms/sample       - Deliver official sample fillable AcroForm PDF
+ * 6. POST /api/forms/create       - Add new fields (Sejda "Create forms"): text, textarea, date,
+ *                                   checkbox, radio, dropdown, listbox, signature + format/validation
  */
 
 import { parseJsonBody, sendJson } from '../db.js';
 import { FormOps } from '../../src/core/engine/operations/form-ops.js';
+import { addFormFieldsToPdf } from '../../src/core/engine/operations/form-builder-ops.js';
 
 export async function handleFormRequest(req, res, pathname, method) {
   // 1. GET /api/forms/sample - Deliver sample fillable PDF
@@ -116,6 +119,35 @@ export async function handleFormRequest(req, res, pathname, method) {
       });
     } catch (err) {
       return sendJson(res, 500, { success: false, error: err.message });
+    }
+  }
+
+  // 6. POST /api/forms/create - Add interactive fields to a PDF
+  if (pathname === '/api/forms/create' && method === 'POST') {
+    try {
+      const body = await parseJsonBody(req);
+      const { pdfBase64, fields } = body || {};
+      if (!pdfBase64) {
+        return sendJson(res, 400, { success: false, error: 'Missing pdfBase64 payload.' });
+      }
+      if (!Array.isArray(fields) || fields.length === 0) {
+        return sendJson(res, 400, { success: false, error: 'Provide a non-empty "fields" array.' });
+      }
+
+      const inBuffer = Buffer.from(pdfBase64, 'base64');
+      const result = await addFormFieldsToPdf(inBuffer, fields);
+      const outBuffer = Buffer.from(result.bytes);
+
+      return sendJson(res, 200, {
+        success: true,
+        pdfBase64: outBuffer.toString('base64'),
+        size: outBuffer.length,
+        fieldCount: result.fields.length,
+        fields: result.fields
+      });
+    } catch (err) {
+      const clientError = /required|Provide|Too many|No PDF header|Failed to parse/i.test(err.message);
+      return sendJson(res, clientError ? 400 : 500, { success: false, error: err.message });
     }
   }
 

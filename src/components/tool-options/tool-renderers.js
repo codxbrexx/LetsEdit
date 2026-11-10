@@ -329,51 +329,46 @@ export class ToolRenderers {
       case 'form':
       case 'forms':
         panel.setHeading('Form Fields', `<svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><polyline points="9 11 12 14 22 4"></polyline><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"></path></svg>`);
-        panel.bodyEl.innerHTML = `
+        {
+          const FIELD_TYPES = [
+            ['text', 'Text Field'], ['textarea', 'Text Area'], ['date', 'Date'], ['checkbox', 'Checkbox'],
+            ['radio', 'Radio Button'], ['dropdown', 'Dropdown'], ['listbox', 'List Box'], ['signature', 'Signature']
+          ];
+          const active = store.getState().activeFormType || 'text';
+          panel.bodyEl.innerHTML = `
           <div class="opt-group">
-            <label class="opt-label">Interactive Field Types</label>
-            <div class="flex flex-col gap-2">
-              <button class="btn btn-outline btn-sm w-full" id="opt-btn-add-textbox">+ Text Box</button>
-              <button class="btn btn-outline btn-sm w-full" id="opt-btn-add-textarea">+ Text Area</button>
-              <button class="btn btn-outline btn-sm w-full" id="opt-btn-add-checkbox">+ Checkbox</button>
-              <button class="btn btn-outline btn-sm w-full" id="opt-btn-add-radio">+ Radio Button</button>
-              <button class="btn btn-outline btn-sm w-full" id="opt-btn-add-dropdown">+ Dropdown Menu</button>
+            <label class="opt-label">Field Type</label>
+            <div class="form-type-grid" id="opt-form-type-grid">
+              ${FIELD_TYPES.map(([t, label]) => `<button type="button" class="btn btn-outline btn-sm ${t === active ? 'active' : ''}" data-form-type="${t}" id="opt-btn-add-${t === 'text' ? 'textbox' : t}">${label}</button>`).join('')}
             </div>
           </div>
 
           <div class="opt-group">
             <div class="info-callout text-xs text-muted">
-              📝 Click any button above or click directly anywhere on the page to place fields.
+              Click a type to add it, or click anywhere on the page to place the selected type there.
+              Select a placed field to set its name, tooltip, required / read-only, options and format.
             </div>
+          </div>
+
+          <div class="opt-group">
+            <button type="button" class="btn btn-outline btn-sm w-full" id="opt-btn-new-radio-group">Start a new radio group</button>
           </div>
         `;
 
-        const addTxt = panel.bodyEl.querySelector('#opt-btn-add-textbox');
-        const addTa = panel.bodyEl.querySelector('#opt-btn-add-textarea');
-        const addCb = panel.bodyEl.querySelector('#opt-btn-add-checkbox');
-        const addRad = panel.bodyEl.querySelector('#opt-btn-add-radio');
-        const addDd = panel.bodyEl.querySelector('#opt-btn-add-dropdown');
-
-        if (addTxt) addTxt.onclick = () => {
-          store.setState({ activeFormType: 'text' });
-          FormTool.addField('text');
-        };
-        if (addTa) addTa.onclick = () => {
-          store.setState({ activeFormType: 'textarea' });
-          FormTool.addField('textarea');
-        };
-        if (addCb) addCb.onclick = () => {
-          store.setState({ activeFormType: 'checkbox' });
-          FormTool.addField('checkbox');
-        };
-        if (addRad) addRad.onclick = () => {
-          store.setState({ activeFormType: 'radio' });
-          FormTool.addField('radio');
-        };
-        if (addDd) addDd.onclick = () => {
-          store.setState({ activeFormType: 'dropdown' });
-          FormTool.addField('dropdown');
-        };
+          panel.bodyEl.querySelectorAll('#opt-form-type-grid [data-form-type]').forEach((btn) => {
+            btn.onclick = () => {
+              const t = btn.dataset.formType;
+              store.setEditorPrefs({ activeFormType: t });
+              panel.bodyEl.querySelectorAll('#opt-form-type-grid [data-form-type]').forEach((b) => b.classList.toggle('active', b === btn));
+              FormTool.addField(t);
+            };
+          });
+          const newGroupBtn = panel.bodyEl.querySelector('#opt-btn-new-radio-group');
+          if (newGroupBtn) newGroupBtn.onclick = () => {
+            FormTool.startNewRadioGroup();
+            Toast.info('The next radio button you place starts a new group');
+          };
+        }
         break;
 
       case 'link':

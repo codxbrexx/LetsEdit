@@ -233,6 +233,16 @@ export class AnnotationRenderer {
       img.style.objectFit = 'contain';
       el.appendChild(img);
     } else if (ann.type === 'form') {
+      el.classList.add('annot-form-field', `form-type-${ann.formType || 'text'}`);
+      if (ann.required) el.classList.add('form-field-required');
+      const fieldLabel = ann.formType === 'radio' ? `${ann.groupName || 'Group'} · ${ann.exportValue || ''}` : (ann.fieldName || '');
+      el.title = [fieldLabel, ann.tooltip, ann.required ? 'Required' : ''].filter(Boolean).join(' — ');
+      if (fieldLabel) {
+        const tag = document.createElement('span');
+        tag.className = 'form-field-name-tag';
+        tag.textContent = fieldLabel;
+        el.appendChild(tag);
+      }
       if (ann.formType === 'checkbox') {
         const cb = document.createElement('input');
         cb.type = 'checkbox';
@@ -244,27 +254,51 @@ export class AnnotationRenderer {
         rad.type = 'radio';
         rad.name = ann.groupName || 'radio-group';
         rad.checked = !!ann.checked;
-        rad.onchange = (e) => store.updateAnnotation(pageNum, ann.id, { checked: e.target.checked });
+        rad.onchange = (e) => {
+          // One choice per group, across pages too
+          Object.values(store.getState().annotations || {}).flat()
+            .filter((a) => a && a.type === 'form' && a.formType === 'radio' && a.groupName === ann.groupName && a.id !== ann.id)
+            .forEach((a) => { a.checked = false; });
+          store.updateAnnotation(pageNum, ann.id, { checked: e.target.checked });
+        };
         el.appendChild(rad);
-      } else if (ann.formType === 'dropdown') {
+      } else if (ann.formType === 'dropdown' || ann.formType === 'listbox') {
         const sel = document.createElement('select');
         sel.className = 'form-field-select';
+        const isList = ann.formType === 'listbox';
+        if (isList) {
+          sel.multiple = !!ann.multiSelect;
+          sel.size = Math.max(2, Math.min(6, (ann.options || []).length));
+          sel.classList.add('form-field-listbox');
+        }
+        const selected = Array.isArray(ann.value) ? ann.value : [ann.value];
         const options = ann.options || ['Option 1', 'Option 2', 'Option 3'];
         options.forEach(opt => {
           const optEl = document.createElement('option');
           optEl.value = opt;
           optEl.textContent = opt;
-          if (opt === ann.value) optEl.selected = true;
+          if (selected.includes(opt)) optEl.selected = true;
           sel.appendChild(optEl);
         });
-        sel.onchange = (e) => store.updateAnnotation(pageNum, ann.id, { value: e.target.value });
+        sel.onchange = (e) => {
+          const picked = Array.from(e.target.selectedOptions).map((o) => o.value);
+          store.updateAnnotation(pageNum, ann.id, { value: isList && ann.multiSelect ? picked : (picked[0] || '') });
+        };
         el.appendChild(sel);
+      } else if (ann.formType === 'signature') {
+        const sig = document.createElement('div');
+        sig.className = 'form-field-signature';
+        sig.innerHTML = '<svg width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg><span>Sign here</span>';
+        el.appendChild(sig);
       } else {
-        const inp = document.createElement('input');
-        inp.type = 'text';
-        inp.className = 'form-field-input';
+        const isArea = ann.formType === 'textarea';
+        const inp = document.createElement(isArea ? 'textarea' : 'input');
+        if (!isArea) inp.type = 'text';
+        inp.className = isArea ? 'form-field-input form-field-textarea' : 'form-field-input';
         inp.value = ann.value || '';
-        inp.placeholder = ann.placeholder || 'Type here...';
+        inp.placeholder = ann.formType === 'date' ? (ann.datePattern || 'mm/dd/yyyy') : (ann.placeholder || 'Type here...');
+        if (ann.maxLength > 0) inp.maxLength = ann.maxLength;
+        if (ann.align) inp.style.textAlign = ann.align;
         inp.oninput = (e) => store.updateAnnotationInline(pageNum, ann.id, { value: e.target.value });
         el.appendChild(inp);
       }

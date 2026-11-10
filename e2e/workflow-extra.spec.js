@@ -71,7 +71,7 @@ test.describe('Page range handling', () => {
 
 test.describe('Real-world PDFs (embedded CID fonts)', () => {
   test('PDF to Text reads text that content-stream scanning cannot see', async ({ page }) => {
-    const { file } = await runTool(page, '/pdf_to_text', REAL);
+    const { file } = await runTool(page, '/extract_text_pdf', REAL);
     const text = fs.readFileSync(file, 'utf8');
     expect(text).toContain('Quarterly Financial Report');
     expect(text).toContain('café, naïve, Zürich');
@@ -168,19 +168,19 @@ test.describe('Other tools', () => {
 
   test('Header & Footer starts neutral, and macro presets do not break the page', async ({ page }) => {
     test.skip(!hasPoppler, 'poppler-utils not installed');
-    const { file } = await runTool(page, '/header_footer_pdf', PAGES6);
+    const { file } = await runTool(page, '/header-footer', PAGES6);
     const text = pdfText(file);
     expect(text).toContain('Page 2 of 6');
     expect(text).not.toMatch(/CONFIDENTIAL/);
 
-    await openTool(page, '/header_footer_pdf', PAGES6);
+    await openTool(page, '/header-footer', PAGES6);
     await page.click('.hf-preset-btn[data-preset="formal"]');
     await expect(page.locator('#hf-in-center-header')).toHaveValue('<<Title>>'); // panel re-rendered with the preset
     await expect(page.locator('.workflow-sidebar-card')).toHaveCount(1); // used to vanish: raw "<<Title>>" was parsed as a tag
   });
 
   test('Header & Footer with every zone empty says what to do', async ({ page }) => {
-    await openTool(page, '/header_footer_pdf', PAGES6);
+    await openTool(page, '/header-footer', PAGES6);
     await page.fill('#hf-in-center-footer', '');
     await page.click('#btn-workspace-execute');
     await expect(page.locator('.toast-error')).toContainText('at least one header or footer zone');

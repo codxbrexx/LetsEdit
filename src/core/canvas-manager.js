@@ -12,6 +12,7 @@ import { geometryFromCluster } from './canvas/text-geometry.js';
 import { pdfEngine } from './pdf-engine.js';
 import { store } from './state-store.js';
 import { uid } from '../utils/helpers.js';
+import { cloneFormField } from '../tools/form-tool.js';
 import { CanvasEmptyState } from './canvas/empty-state.js';
 import { PagingBarHandler } from './canvas/paging-bar.js';
 import { AnnotationRenderer } from './canvas/annotation-renderer.js';
@@ -534,7 +535,9 @@ export class CanvasManager {
             // Duplicate the selected object (and stop the browser's "bookmark page" shortcut)
             e.preventDefault();
             const { pageNum, ann } = this.selectedAnnotation;
-            const copy = { ...ann, id: uid(ann.type || 'annot'), x: Math.min(0.95, ann.x + 0.02), y: Math.min(0.95, ann.y + 0.02) };
+            const copy = ann.type === 'form'
+              ? cloneFormField(ann)
+              : { ...ann, id: uid(ann.type || 'annot'), x: Math.min(0.95, ann.x + 0.02), y: Math.min(0.95, ann.y + 0.02) };
             if (Array.isArray(ann.points)) copy.points = ann.points.map((pt) => ({ ...pt }));
             store.addAnnotation(pageNum, copy);
             const newEl = document.getElementById(`annot-${copy.id}`);

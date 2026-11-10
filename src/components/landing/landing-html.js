@@ -448,12 +448,6 @@ export function getLandingTemplateHtml() {
                 <div class="hero-float-badge badge-right-yellow" data-tool="workflow:pdf-to-jpg" title="PDF to Image"><svg width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg></div>
                 <div class="hero-float-badge badge-right-blue" data-tool="workflow:pdf-to-word" title="PDF to Word"><span class="badge-word-w">W</span></div>
                 <div class="hero-float-badge badge-bottom-red" data-tool="workflow:compress" title="Compress PDF"><svg width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2" stroke-dasharray="3 3"/><path d="M9 9h6v6H9z"/></svg></div>
-
-                <!-- Drop Overlay on Illustration when dragging file -->
-                <div class="hero-mockup-drop-overlay">
-                  <svg width="32" height="32" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24"><path d="M12 4v16m8-8H4"/></svg>
-                  <span>Drop PDF to Edit Instantly</span>
-                </div>
               </div>
             </div>
           </div>

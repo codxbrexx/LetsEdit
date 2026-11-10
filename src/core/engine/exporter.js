@@ -15,6 +15,7 @@ import { hexToRgb } from '../../utils/helpers.js';
 import { lineEnds, arrowHead, toPagePoints } from '../canvas/vector-renderer.js';
 import { markupPageRects } from '../canvas/text-markup.js';
 import { encryptPdfBytes } from '../pdf-security.js';
+import { createFormBuilder } from './operations/form-builder-ops.js';
 import { redactPageContentStreams } from '../pdf-redactor.js';
 import {
   fetchFontBytes,
@@ -163,7 +164,7 @@ export class PdfExporter {
     }
 
     const numSourcePages = sourceDoc.getPageCount();
-    const radioGroups = new Map(); // radio group name -> PDFRadioGroup
+    let formBuilder = null; // AcroForm builder (created on the first form field)
 
     // Determine target page sequence from pageOrder
     const isDeleted = (p) => state.deletedPages?.has ? state.deletedPages.has(p) : false;
@@ -494,33 +495,8 @@ export class PdfExporter {
 
         } else if (ann.type === 'form') {
           try {
-            const form = finalDoc.getForm();
-            if (ann.formType === 'checkbox') {
-              const cb = form.createCheckBox(`cb_${ann.id}`);
-              cb.addToPage(copiedPage, { x: pdfX, y: pdfY, width: Math.max(16, pdfW), height: Math.max(16, pdfH) });
-              if (ann.checked) cb.check();
-            } else if (ann.formType === 'radio') {
-              // One PDF radio group per group name; later radios in the same group join it instead of failing
-              const groupName = `rg_${ann.groupName || 'default'}`;
-              if (!radioGroups.has(groupName)) radioGroups.set(groupName, form.createRadioGroup(groupName));
-              const radioGroup = radioGroups.get(groupName);
-              radioGroup.addOptionToPage(`opt_${ann.id}`, copiedPage, { x: pdfX, y: pdfY, width: Math.max(16, pdfW), height: Math.max(16, pdfH) });
-              if (ann.checked) radioGroup.select(`opt_${ann.id}`);
-            } else if (ann.formType === 'dropdown') {
-              const dd = form.createDropdown(`dd_${ann.id}`);
-              const ddH = Math.max(20, pdfH);
-              dd.addToPage(copiedPage, { x: pdfX, y: pdfY, width: Math.max(80, pdfW), height: ddH });
-              dd.setFontSize(Math.max(8, Math.min(14, ddH * 0.5)));
-              const opts = ann.options || ['Option 1', 'Option 2', 'Option 3'];
-              dd.addOptions(opts);
-              if (ann.value && opts.includes(ann.value)) dd.select(ann.value);
-            } else {
-              const tf = form.createTextField(`tf_${ann.id}`);
-              tf.addToPage(copiedPage, { x: pdfX, y: pdfY, width: pdfW, height: pdfH });
-              if (ann.formType === 'textarea') tf.enableMultiline();
-              tf.setFontSize(ann.formType === 'textarea' ? 11 : Math.max(8, Math.min(14, pdfH * 0.5)));
-              if (ann.value) tf.setText(ann.value);
-            }
+            if (!formBuilder) formBuilder = createFormBuilder(finalDoc, { font: helvetica });
+            await formBuilder.addField(copiedPage, ann, { x: pdfX, y: pdfY, width: pdfW, height: pdfH });
           } catch (formErr) {
             console.error('Failed to create interactive AcroForm field:', formErr);
           }

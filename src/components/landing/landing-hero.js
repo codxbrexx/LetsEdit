@@ -16,11 +16,10 @@ export function getLandingHeroHtml() {
             <h1 class="landing-hero-title">Free Online <span style="color: var(--primary);">PDF Editor</span> &amp; Tools</h1>
             <p class="landing-hero-subtitle">Powerful PDF &amp; Office tools to simplify your workflow — convert Word, Excel &amp; PPTX, OCR scanned pages, compare diffs, and sign with zero cloud upload.</p>
             <div class="landing-hero-actions">
-              <button class="btn landing-hero-btn-primary" id="btn-landing-upload-pdf" title="Upload a PDF and launch directly in Studio Editor">
-                <svg width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M17 8l-5-5-5 5M12 3v12"/></svg>
-                <span>Upload PDF to Edit</span>
+              <button class="btn landing-hero-btn-primary" id="btn-landing-explore-tools" title="Explore all 50+ PDF and Document Tools">
+                <svg width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h7"/></svg>
+                <span>Explore 50+ Tools</span>
               </button>
-              <input type="file" id="landing-hero-file-input" accept="application/pdf" style="display:none;" />
               <button class="btn landing-hero-btn-outline" id="btn-landing-open-editor">
                 <svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M12 20h9M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"></path></svg>
                 <span>Open PDF Editor</span>
@@ -144,12 +143,6 @@ export function getLandingHeroHtml() {
               <div class="hero-float-badge badge-right-yellow" data-tool="workflow:pdf-to-jpg" title="PDF to Image"><svg width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg></div>
               <div class="hero-float-badge badge-right-blue" data-tool="workflow:pdf-to-word" title="PDF to Word"><span class="badge-word-w">W</span></div>
               <div class="hero-float-badge badge-bottom-red" data-tool="workflow:compress" title="Compress PDF"><svg width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2" stroke-dasharray="3 3"/><path d="M9 9h6v6H9z"/></svg></div>
-
-              <!-- Drop Overlay on Illustration when dragging file -->
-              <div class="hero-mockup-drop-overlay">
-                <svg width="32" height="32" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24"><path d="M12 4v16m8-8H4"/></svg>
-                <span>Drop PDF to Edit Instantly</span>
-              </div>
             </div>
           </div>
         </div>
