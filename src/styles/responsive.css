@@ -863,7 +863,7 @@ html, body {
     gap: 6px !important;
   }
 
-  body.has-pending-changes .editor-paging-bar {
+  body.show-studio .editor-paging-bar {
     bottom: max(76px, calc(76px + env(safe-area-inset-bottom, 0px))) !important;
   }
 

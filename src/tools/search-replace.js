@@ -9,6 +9,8 @@ import { store } from '../core/state-store.js';
 import { uid } from '../utils/helpers.js';
 import { Toast } from '../components/toast.js';
 import { TextClustering } from '../core/canvas/text-clustering.js';
+import { getCssFontFamily } from '../core/font-registry.js';
+import { geometryFromCluster, measureTextPx, BASELINE_RATIO, LINE_HEIGHT } from '../core/canvas/text-geometry.js';
 
 export class SearchReplaceTool {
   constructor() {
@@ -46,7 +48,9 @@ export class SearchReplaceTool {
 
     for (const p of pageOrder) {
       if (state.deletedPages.has(p)) continue;
-      const page = await pdfEngine.getPage(p);
+      const source = store.getPageSource(p);
+      if (!source) continue; // inserted blank page has no text
+      const page = await pdfEngine.getPage(source);
       const { items, viewport } = await pdfEngine.extractTextItems(page, state.scale, state.pageRotations[p] || 0);
       const clusters = TextClustering.clusterTextItems(items, viewport, state.scale);
 
@@ -58,9 +62,15 @@ export class SearchReplaceTool {
         regex.lastIndex = 0;
         let match;
         while ((match = regex.exec(text)) !== null) {
-          const charWidth = cluster.width / (text.length || 1);
-          const matchX = cluster.vx + (match.index * charWidth);
-          const matchW = Math.max(8, match[0].length * charWidth);
+          if (match[0].length === 0) { regex.lastIndex++; continue; } // avoid zero-width regex loops
+          // Position the match with real glyph metrics (proportional fonts), scaled to the cluster's true width
+          const fontCss = getCssFontFamily(cluster.fontId);
+          const fullW = measureTextPx(text, fontCss, cluster.fontSize, cluster.isBold) || 1;
+          const beforeW = measureTextPx(text.slice(0, match.index), fontCss, cluster.fontSize, cluster.isBold);
+          const matchWNat = measureTextPx(match[0], fontCss, cluster.fontSize, cluster.isBold);
+          const ratio = cluster.width / fullW;
+          const matchX = cluster.vx + beforeW * ratio;
+          const matchW = Math.max(6, matchWNat * ratio);
 
           this.matches.push({
             id: uid('m'),
@@ -71,8 +81,8 @@ export class SearchReplaceTool {
             y: cluster.top,
             width: matchW,
             height: cluster.height,
-            fontSize: cluster.fontSize,
-            fontFamily: cluster.fontName
+            cluster,
+            zoom: state.scale
           });
 
           if (!regex.global) break;
@@ -147,13 +157,8 @@ export class SearchReplaceTool {
     return this.focusMatch(this.currentMatchIndex - 1);
   }
 
-  replaceCurrent(replaceText) {
-    if (this.currentMatchIndex < 0 || this.currentMatchIndex >= this.matches.length) {
-      Toast.info('No active match to replace');
-      return null;
-    }
-
-    const m = this.matches[this.currentMatchIndex];
+  /** Build the text annotation that visually replaces one match (same font, size and baseline). */
+  buildReplacement(m, replaceText) {
     let w = 600;
     let h = 800;
     if (typeof document !== 'undefined') {
@@ -163,21 +168,40 @@ export class SearchReplaceTool {
         h = pageWrap.clientHeight || 800;
       }
     }
-
-    store.addAnnotation(m.pageNum, {
+    // Matches built without a source cluster (e.g. programmatically) fall back to the match box itself.
+    const c = m.cluster || { vx: m.x, vy: m.y + m.height, top: m.y, width: m.width, height: m.height, fontSize: m.height, fontId: 'Helvetica', isBold: false };
+    const geo = geometryFromCluster({ ...c, vx: m.x }, w, h, m.zoom || 1, { padY: 2 });
+    const fontCss = getCssFontFamily(c.fontId);
+    const newW = measureTextPx(replaceText, fontCss, c.fontSize, c.isBold);
+    return {
       id: uid('text'),
       type: 'text',
       text: replaceText,
       replacedText: m.matchedText,
-      x: m.x / w,
-      y: m.y / h,
-      width: Math.max(0.04, (replaceText.length * 9) / w),
-      height: m.height / h,
-      fontSize: m.height,
-      fontFamily: 'Helvetica',
+      // How much of the original line the match occupied (pt) - used to pad the purged glyphs so the rest of the line doesn't shift
+      replacedWidthPt: m.width / (m.zoom || 1),
+      x: geo.x,
+      y: geo.y,
+      width: (Math.max(newW, m.width) + 6) / w,
+      coverWidth: (m.width + 4) / w,
+      height: geo.height,
+      fontSize: geo.fontSize,
+      fontId: c.fontId,
+      fontFamily: c.fontId,
+      bold: c.isBold,
       color: '#000000',
       hasUnderlay: true
-    });
+    };
+  }
+
+  replaceCurrent(replaceText) {
+    if (this.currentMatchIndex < 0 || this.currentMatchIndex >= this.matches.length) {
+      Toast.info('No active match to replace');
+      return null;
+    }
+
+    const m = this.matches[this.currentMatchIndex];
+    store.addAnnotation(m.pageNum, this.buildReplacement(m, replaceText));
 
     // Remove current match from list and re-index
     if (typeof document !== 'undefined') {
@@ -205,37 +229,13 @@ export class SearchReplaceTool {
 
     let count = 0;
     for (const m of this.matches) {
-      let w = 600;
-      let h = 800;
-      if (typeof document !== 'undefined') {
-        const pageWrap = document.getElementById(`page-wrap-${m.pageNum}`);
-        if (pageWrap) {
-          w = pageWrap.clientWidth || 600;
-          h = pageWrap.clientHeight || 800;
-        }
-      }
-
-      store.addAnnotation(m.pageNum, {
-        id: uid('text'),
-        type: 'text',
-        text: replaceText,
-        replacedText: m.matchedText,
-        x: m.x / w,
-        y: m.y / h,
-        width: Math.max(0.04, (replaceText.length * 9) / w),
-        height: m.height / h,
-        fontSize: m.height,
-        fontFamily: 'Helvetica',
-        color: '#000000',
-        hasUnderlay: true
-      });
+      store.addAnnotation(m.pageNum, this.buildReplacement(m, replaceText));
       count++;
     }
 
     this.clearHighlights();
     this.matches = [];
     this.currentMatchIndex = -1;
-    Toast.success(`Replaced ${count} instance${count > 1 ? 's' : ''}!`);
     return count;
   }
 

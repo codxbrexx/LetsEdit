@@ -7,6 +7,7 @@
 import { PDFDocument, PDFName, rgb } from 'pdf-lib';
 import { decompressStreamBytes } from '../pdf-redactor.js';
 import { hexToRgb } from '../../utils/helpers.js';
+import { CompressOps } from './operations/compress-ops.js';
 
 export class TransformOperations {
   /**
@@ -84,39 +85,11 @@ export class TransformOperations {
   }
 
   /**
-   * Compresses PDF documents via cross-reference object stream compression and metadata optimization.
+   * Compresses a PDF: image recompression/downscaling, stream deflate, garbage collection
+   * and object streams. See CompressOps for details.
    */
   static async compressPdf(pdfBytes, options = {}) {
-    const originalSize = pdfBytes.byteLength || pdfBytes.length;
-    const doc = await PDFDocument.load(pdfBytes, { ignoreEncryption: true });
-
-    if (options.removeMetadata) {
-      doc.context.trailerInfo.Info = undefined;
-    }
-
-    const compressedBytes = await doc.save({
-      useObjectStreams: true,
-      addDefaultPage: false,
-      updateMetadata: false
-    });
-
-    let finalBytes = compressedBytes;
-    let finalSize = compressedBytes.byteLength || compressedBytes.length;
-
-    if (finalSize > originalSize && !options.removeMetadata) {
-      finalBytes = new Uint8Array(pdfBytes);
-      finalSize = originalSize;
-    }
-
-    const savings = Math.max(0, originalSize - finalSize);
-    const savingsPercent = originalSize > 0 ? Math.round((savings / originalSize) * 100) : 0;
-
-    return {
-      bytes: finalBytes,
-      originalSize,
-      compressedSize: finalSize,
-      savingsPercent
-    };
+    return CompressOps.compressPdf(pdfBytes, options);
   }
 
   /**

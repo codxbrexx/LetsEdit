@@ -10,6 +10,7 @@
  * - Global User Account Popover widget with avatar, pro badge, and sign-out
  */
 
+import { escapeHtml } from '../utils/pdfjs-helpers.js';
 import { store } from '../core/state-store.js';
 import { Toast } from './toast.js';
 import { router } from '../core/router.js';
@@ -462,7 +463,7 @@ export class AuthModal {
       <div class="account-dropdown-header">
         <div class="account-avatar-ring">${initials}</div>
         <div class="account-user-meta">
-          <strong>${user.name || 'User'}</strong>
+          <strong>${escapeHtml(user.name || 'User')}</strong>
           <span>${user.email}</span>
         </div>
       </div>
@@ -534,7 +535,7 @@ export class AuthModal {
     const landingBtn = document.getElementById('btn-landing-auth');
     if (landingBtn) {
       landingBtn.innerHTML = user
-        ? `<div class="account-avatar-ring" style="width:22px; height:22px; font-size:11px; margin-right:6px;">${user.name.substring(0, 1).toUpperCase()}</div><span>${user.name}</span>`
+        ? `<div class="account-avatar-ring" style="width:22px; height:22px; font-size:11px; margin-right:6px;">${escapeHtml(user.name.substring(0, 1).toUpperCase())}</div><span>${escapeHtml(user.name)}</span>`
         : `<svg width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z"></path></svg><span>Log in</span>`;
     }
 

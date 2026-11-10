@@ -9,6 +9,7 @@
  * - Page Range Filtering: All, Odd, Even, and custom ranges
  */
 
+import { parsePageRange } from '../../../utils/page-range.js';
 import { PDFDocument, PDFName, StandardFonts, rgb, degrees } from 'pdf-lib';
 
 function hexToRgb(hex) {
@@ -69,31 +70,8 @@ export class WatermarkOps {
       return indices;
     }
 
-    const set = new Set();
-    const parts = rule.split(/[,;\s]+/).filter(Boolean);
-    for (const part of parts) {
-      if (part.includes('-')) {
-        const [startStr, endStr] = part.split('-');
-        const s = parseInt(startStr, 10);
-        const e = parseInt(endStr, 10);
-        if (!isNaN(s) && !isNaN(e)) {
-          const from = Math.max(1, Math.min(s, e));
-          const to = Math.min(totalCount, Math.max(s, e));
-          for (let p = from; p <= to; p++) set.add(p - 1);
-        }
-      } else {
-        const num = parseInt(part, 10);
-        if (!isNaN(num) && num >= 1 && num <= totalCount) {
-          set.add(num - 1);
-        }
-      }
-    }
-
-    if (set.size > 0) {
-      return Array.from(set).sort((a, b) => a - b);
-    }
-    for (let i = 0; i < totalCount; i++) indices.push(i);
-    return indices;
+    // Strict shared parser: a typo throws a readable error instead of silently touching every page.
+    return parsePageRange(rule, totalCount);
   }
 
   /**
@@ -199,6 +177,13 @@ export class WatermarkOps {
           embeddedImg = await finalDoc.embedPng(imgBuffer);
         }
       }
+    }
+
+    if (mode === 'image' && !embeddedImg) {
+      throw new Error('Choose a PNG or JPG image to use as the watermark first.');
+    }
+    if (mode === 'text' && !String(config.text ?? 'CONFIDENTIAL').trim()) {
+      throw new Error('Type the watermark text first.');
     }
 
     const textColor = hexToRgb(config.color || config.textColor || '#94a3b8') || rgb(0.58, 0.64, 0.72);

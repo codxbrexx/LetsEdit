@@ -2,7 +2,13 @@
  * Main Application Bootstrap & Event Orchestration
  */
 
+import './core/engine/safe-text.js';
 import { store } from './core/state-store.js';
+import { saveRecovery, loadRecovery, clearRecovery, countChanges } from './core/recovery-store.js';
+import { escapeHtml } from './utils/pdfjs-helpers.js';
+
+// Dev/test hook only (stripped from production builds): lets e2e tests read the live editor state.
+if (import.meta.env && import.meta.env.DEV && typeof window !== 'undefined') { window.__store = store; window.__Toast = Toast; window.__wfm = toolWorkflow; }
 import { pdfEngine } from './core/pdf-engine.js';
 import { CanvasManager } from './core/canvas-manager.js';
 import { Sidebar } from './components/sidebar.js';
@@ -98,12 +104,10 @@ class App {
     }
 
     // Check for autosave / recovery
-    const recovered = this.tryRestoreAutosave();
-    if (!recovered) {
-      this.canvasManager.renderEmptyState();
-      const filenameEl = document.getElementById('current-filename');
-      if (filenameEl) filenameEl.textContent = 'No document selected';
-    }
+    this.canvasManager.renderEmptyState();
+    const filenameEl0 = document.getElementById('current-filename');
+    if (filenameEl0) filenameEl0.textContent = 'No document selected';
+    this.tryRestoreAutosave();
 
     // Wire HTML5 URL Router for distinct iLovePDF routes (/merge_pdf, /compress_pdf, /split_pdf, etc.)
     router.subscribe((route) => {
@@ -196,88 +200,92 @@ class App {
     }
   }
 
+  /**
+   * Autosave: keeps the open document + editing session in IndexedDB (this device only) so a refresh, crash
+   * or accidental tab close never loses work. Cleared after a successful download.
+   */
   setupAutosave() {
-    store.subscribe((event, state) => {
-      if (['annotation-added', 'annotation-updated', 'annotation-removed', 'watermark-updated', 'pagenumbers-updated'].includes(event)) {
-        try {
-          const rawAnnots = state.annotations;
-          const serializedAnnots = rawAnnots instanceof Map
-            ? Object.fromEntries(rawAnnots.entries())
-            : (rawAnnots && typeof rawAnnots === 'object' ? rawAnnots : {});
-          const serializable = {
-            filename: state.filename || state.documentName || 'Document.pdf',
-            pageCount: state.pageCount,
-            annotations: serializedAnnots,
-            timestamp: Date.now()
-          };
-          localStorage.setItem('pdf_editor_recovery_v2', JSON.stringify(serializable));
-        } catch (e) {
-          console.warn('Autosave serialization failed:', e);
-        }
+    let timer = null;
+    const persist = async () => {
+      const st = store.getState();
+      if (!st.pdfBytes) return;
+      if (!store.hasEdits()) { await clearRecovery(); return; }
+      await saveRecovery({
+        filename: st.filename || 'Document.pdf',
+        pdfBytes: st.pdfBytes,
+        session: store.getSessionSnapshot()
+      });
+    };
+    const schedule = () => { clearTimeout(timer); timer = setTimeout(persist, 900); };
+
+    const EDIT_EVENTS = new Set([
+      'annotation-added', 'annotation-updated', 'annotation-edited', 'annotation-removed', 'watermark-updated', 'pagenumbers-updated',
+      'page-rotated', 'page-deleted', 'pages-reordered', 'page-added', 'page-duplicated', 'undo-performed', 'redo-performed'
+    ]);
+    store.subscribe((event) => {
+      if (EDIT_EVENTS.has(event)) schedule();
+      else if (event === 'document-saved') { clearTimeout(timer); clearRecovery(); }
+    });
+
+    // Warn before the tab is closed with unsaved edits (Sejda does the same).
+    window.addEventListener('beforeunload', (e) => {
+      if (store.isDirty()) {
+        // Flush synchronously-scheduled save; IndexedDB write continues while the confirmation is open.
+        persist();
+        e.preventDefault();
+        e.returnValue = '';
       }
     });
   }
 
-  tryRestoreAutosave() {
-    try {
-      const raw = localStorage.getItem('pdf_editor_recovery_v2');
-      if (raw) {
-        const data = JSON.parse(raw);
-        if (data && data.annotations && Object.keys(data.annotations).length > 0) {
-          const totalAnnots = Object.values(data.annotations).reduce((sum, arr) => sum + (arr?.length || 0), 0);
-          if (totalAnnots > 0) {
-            const banner = document.createElement('div');
-            banner.id = 'pdf-editor-recovery';
-            banner.className = 'recovery-alert-banner';
-            banner.innerHTML = `
-              <div class="recovery-alert-content">
-                <svg width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"></path></svg>
-                <span>Found unsaved edits for <strong>${data.filename || 'Document'}</strong> (${totalAnnots} annotations). Restore your previous session?</span>
-              </div>
-              <div class="recovery-alert-actions">
-                <button class="btn btn-sm btn-primary" id="btn-restore-session">Restore Work</button>
-                <button class="btn btn-sm btn-outline" id="btn-discard-session">Discard</button>
-              </div>
-            `;
-            document.body.appendChild(banner);
+  /** Offer to restore the last session (shown only while the Studio is on screen). */
+  async tryRestoreAutosave() {
+    const rec = await loadRecovery();
+    if (!rec || store.getState().pdfBytes) return false;
+    const changes = countChanges(rec.session);
+    if (changes === 0) { await clearRecovery(); return false; }
+    if (document.getElementById('pdf-editor-recovery')) return true;
 
-            const restoreBtn = banner.querySelector('#btn-restore-session');
-            if (restoreBtn) {
-              restoreBtn.onclick = async () => {
-                banner.remove();
-                Toast.info('Restoring session annotations...');
-                if (!store.getState().pdfBytes) {
-                  const sampleBytes = await pdfEngine.createSamplePdf();
-                  const info = await pdfEngine.loadPdf(sampleBytes);
-                  store.setDocument(sampleBytes, data.filename || 'Recovered_Document.pdf', info.numPages);
-                }
-                for (const [pageNumStr, annList] of Object.entries(data.annotations)) {
-                  const pNum = parseInt(pageNumStr, 10);
-                  if (Array.isArray(annList)) {
-                    annList.forEach(ann => store.addAnnotation(pNum, ann));
-                  }
-                }
-                Toast.success(`Successfully restored ${totalAnnots} annotations!`);
-              };
-            }
+    const banner = document.createElement('div');
+    banner.id = 'pdf-editor-recovery';
+    banner.className = 'recovery-alert-banner';
+    banner.setAttribute('role', 'alert');
+    banner.innerHTML = `
+      <div class="recovery-alert-content">
+        <svg width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"></path></svg>
+        <span>You have unsaved edits to <strong>${escapeHtml(rec.filename)}</strong> (${changes} change${changes === 1 ? '' : 's'}, ${new Date(rec.timestamp).toLocaleString()}). Restore them?</span>
+      </div>
+      <div class="recovery-alert-actions">
+        <button class="btn btn-sm btn-primary" id="btn-restore-session">Restore</button>
+        <button class="btn btn-sm btn-outline" id="btn-discard-session">Discard</button>
+      </div>`;
+    document.body.appendChild(banner);
 
-            const discardBtn = banner.querySelector('#btn-discard-session');
-            if (discardBtn) {
-              discardBtn.onclick = () => {
-                banner.remove();
-                localStorage.removeItem('pdf_editor_recovery_v2');
-                Toast.info('Previous recovery data cleared.');
-              };
-            }
+    // Opening another document supersedes the offer.
+    const unsub = store.subscribe((event) => {
+      if (event === 'document-loaded' && banner.isConnected) banner.remove();
+    });
 
-            return true;
-          }
-        }
+    banner.querySelector('#btn-restore-session').onclick = async () => {
+      banner.remove();
+      try {
+        const info = await pdfEngine.loadPdf(rec.pdfBytes);
+        store.setDocument(rec.pdfBytes, rec.filename, info.numPages);
+        store.restoreSession(rec.session);
+        Toast.success(`Restored ${rec.filename} with your ${changes} change${changes === 1 ? '' : 's'}`);
+      } catch (err) {
+        console.error('Session restore failed:', err);
+        Toast.error('Could not restore the previous session.');
+        await clearRecovery();
       }
-    } catch (e) {
-      console.warn('Autosave recovery error:', e);
-    }
-    return false;
+    };
+    banner.querySelector('#btn-discard-session').onclick = async () => {
+      banner.remove();
+      await clearRecovery();
+      Toast.info('Previous session discarded.');
+    };
+    void unsub;
+    return true;
   }
 
   bindNavbarEvents() {
@@ -373,23 +381,33 @@ class App {
     }
 
     // Fit to Width & Fit Entire Page
+    // Page size at 100% zoom, measured from the rendered page (falls back to US Letter).
+    const getBasePageSize = () => {
+      const wrap = document.querySelector('.pdf-page-wrap');
+      const scale = store.getState().scale || 1;
+      if (wrap && wrap.clientWidth && wrap.clientHeight) {
+        return { w: wrap.clientWidth / scale, h: wrap.clientHeight / scale };
+      }
+      return { w: 612, h: 792 };
+    };
     const fitWidthBtn = document.getElementById('btn-fit-width');
     if (fitWidthBtn) {
       fitWidthBtn.onclick = () => {
-        const viewport = document.getElementById('viewport');
+        const viewport = document.getElementById('document-viewport');
         if (viewport) {
-          const availableW = viewport.clientWidth - 80;
-          store.setScale(Math.max(0.4, Math.min(2.5, availableW / 612)));
+          const availableW = viewport.clientWidth - 48;
+          store.setScale(Math.max(0.4, Math.min(2.5, availableW / getBasePageSize().w)));
         }
       };
     }
     const fitPageBtn = document.getElementById('btn-fit-page');
     if (fitPageBtn) {
       fitPageBtn.onclick = () => {
-        const viewport = document.getElementById('viewport');
+        const viewport = document.getElementById('document-viewport');
         if (viewport) {
-          const availableH = viewport.clientHeight - 80;
-          store.setScale(Math.max(0.4, Math.min(2.0, availableH / 792)));
+          const base = getBasePageSize();
+          const fit = Math.min((viewport.clientWidth - 48) / base.w, (viewport.clientHeight - 48) / base.h);
+          store.setScale(Math.max(0.4, Math.min(2.0, fit)));
         }
       };
     }
@@ -400,6 +418,19 @@ class App {
       } else if (event === 'page-changed' || event === 'document-loaded' || event === 'document-set') {
         if (curPageNum) curPageNum.textContent = state.currentPage || 1;
         if (totalPageNum) totalPageNum.textContent = state.pageCount || 1;
+        // Keep the filename pill in sync whenever any tool swaps the open document.
+        if (event === 'document-loaded' && state.filename) {
+          const nameEl = document.getElementById('current-filename');
+          if (nameEl) nameEl.textContent = state.filename;
+        }
+        // Phones/tablets: open the page fitted to the screen instead of 120% zoom with half the page cut off.
+        if (event === 'document-loaded') {
+          const vp = document.getElementById('document-viewport');
+          if (vp && vp.clientWidth > 0 && vp.clientWidth < 900) {
+            const fit = Math.max(0.4, (vp.clientWidth - 24) / 612);
+            if (fit < state.scale) store.setScale(fit);
+          }
+        }
       } else if (event === 'user-changed') {
         this.authModal.updateAllUserWidgets(state.user);
       }
@@ -525,11 +556,32 @@ class App {
     const ocrBtn = document.getElementById('btn-open-ocr');
     if (ocrBtn) ocrBtn.onclick = () => ocrModal.show();
 
+    // Sanitize / Flatten run on the standalone tool page; hand over the open document (with its edits applied)
+    // so the user is not dropped onto an empty upload screen.
+    const openToolWithCurrentDocument = async (toolId) => {
+      const state = store.getState();
+      if (!state.pdfBytes) {
+        toolWorkflow.openTool(toolId);
+        return;
+      }
+      try {
+        const hasEdits = Object.values(state.annotations || {}).some((list) => list && list.length > 0);
+        const bytes = hasEdits ? await pdfEngine.exportPdf(state) : state.pdfBytes;
+        const name = (state.filename || 'document.pdf').replace(/(\.pdf)?$/i, '.pdf');
+        const file = new File([bytes], name, { type: 'application/pdf', lastModified: Date.now() });
+        toolWorkflow.openTool(toolId);
+        await toolWorkflow.handleIncomingFiles([file]);
+      } catch (err) {
+        console.error('Could not hand the open document to the tool:', err);
+        toolWorkflow.openTool(toolId);
+      }
+    };
+
     const sanitizeBtn = document.getElementById('btn-open-sanitize');
-    if (sanitizeBtn) sanitizeBtn.onclick = () => toolWorkflow.openTool('sanitize');
+    if (sanitizeBtn) sanitizeBtn.onclick = () => openToolWithCurrentDocument('sanitize');
 
     const flattenBtn = document.getElementById('btn-open-flatten');
-    if (flattenBtn) flattenBtn.onclick = () => toolWorkflow.openTool('flatten');
+    if (flattenBtn) flattenBtn.onclick = () => openToolWithCurrentDocument('flatten');
 
     // Convert dropdown quick actions
     const quickImgToPdf = document.getElementById('btn-quick-images-to-pdf');
@@ -543,11 +595,17 @@ class App {
           const files = Array.from(e.target.files);
           if (files.length > 0) {
             Toast.info(`Converting ${files.length} images to PDF...`);
-            const buffers = await Promise.all(files.map(f => f.arrayBuffer()));
-            const newPdf = await pdfEngine.imagesToPdf(buffers);
-            const info = await pdfEngine.loadPdf(newPdf);
-            store.setDocument(newPdf, 'Images_Combined.pdf', info.numPages);
-            Toast.success(`Created PDF from ${files.length} images!`);
+            try {
+              const items = await Promise.all(files.map(async (f) => ({ name: f.name, bytes: await f.arrayBuffer() })));
+              const newPdf = await pdfEngine.imagesToPdf(items);
+              const info = await pdfEngine.loadPdf(newPdf);
+              if (!info.numPages) throw new Error('None of the selected images could be read (use JPG or PNG).');
+              store.setDocument(newPdf, 'Images_Combined.pdf', info.numPages);
+              Toast.success(`Created PDF from ${info.numPages} image${info.numPages === 1 ? '' : 's'}!`);
+            } catch (err) {
+              console.error('Images to PDF failed:', err);
+              Toast.error(`Images to PDF failed: ${err.message}`);
+            }
           }
         };
         input.click();
@@ -730,7 +788,8 @@ class App {
     if (colorInp) {
       colorInp.oninput = (e) => {
         const val = e.target.value;
-        store.getState().activeColor = val;
+        if (store.getState().activeTool === 'highlight') store.getState().activeHighlightColor = val;
+        else store.getState().activeColor = val;
         if (this.canvasManager && this.canvasManager.selectedAnnotation) {
           const { pageNum, ann } = this.canvasManager.selectedAnnotation;
           if (ann.type === 'text') store.updateAnnotation(pageNum, ann.id, { color: val });
@@ -767,7 +826,8 @@ class App {
     if (strokeWidthSel) {
       strokeWidthSel.onchange = (e) => {
         const val = parseInt(e.target.value, 10);
-        store.getState().activeStrokeWidth = val;
+        if (store.getState().activeTool === 'highlight') store.getState().activeHighlightWidth = val;
+        else store.getState().activeStrokeWidth = val;
         if (this.canvasManager && this.canvasManager.selectedAnnotation) {
           const { pageNum, ann } = this.canvasManager.selectedAnnotation;
           if (ann.type === 'shape') store.updateAnnotation(pageNum, ann.id, { strokeWidth: val });

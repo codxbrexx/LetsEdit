@@ -235,7 +235,9 @@ body.show-tool-workflow .editor-paging-bar {
 /* Sejda Autosave Session Recovery Banner */
 .recovery-alert-banner {
   position: fixed;
-  bottom: 24px;
+  top: 124px;
+  max-width: calc(100vw - 24px);
+  flex-wrap: wrap;
   left: 50%;
   transform: translateX(-50%);
   display: flex;
@@ -299,6 +301,15 @@ body.show-tool-workflow .editor-paging-bar {
   justify-content: center;
   pointer-events: auto;
   transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.2s ease;
+}
+
+/* Desktop: keep the Apply button clear of the centred page/zoom bar */
+@media (min-width: 769px) {
+  .editor-floating-bottom-bar {
+    left: auto;
+    right: 28px;
+    transform: none;
+  }
 }
 
 body:not(.show-studio) .editor-floating-bottom-bar {
@@ -836,3 +847,6 @@ body.dark-theme .next-tool-chip:hover {
 
 
 
+
+/* Session-recovery offer: only meaningful while the Studio is on screen */
+body:not(.show-studio) .recovery-alert-banner { display: none !important; }

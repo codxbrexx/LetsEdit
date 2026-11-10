@@ -8,6 +8,7 @@
  * - text-clustering.js, eraser.js, resize-gizmo.js, bubble-toolbar.js
  */
 
+import { geometryFromCluster } from './canvas/text-geometry.js';
 import { pdfEngine } from './pdf-engine.js';
 import { store } from './state-store.js';
 import { uid } from '../utils/helpers.js';
@@ -45,11 +46,14 @@ export class CanvasManager {
   }
 
   async renderDocument() {
+    // Two overlapping renders (e.g. load then restore) would both append pages: only the latest may continue.
+    const token = (this.renderToken = (this.renderToken || 0) + 1);
     this.container.innerHTML = '';
     this.pageElements.clear();
     this.renderedPages.clear();
 
     const state = store.getState();
+    this.lastStructureSig = this.structureSignature(state);
     if (!state.pdfBytes || state.pageCount === 0) {
       this.renderEmptyState();
       return;
@@ -86,6 +90,7 @@ export class CanvasManager {
 
     for (const p of pageOrder) {
       if (state.deletedPages.has(p)) continue;
+      if (token !== this.renderToken) return; // superseded by a newer render
       const pageWrapper = this.createPageElement(p);
       this.container.appendChild(pageWrapper);
 
@@ -97,6 +102,7 @@ export class CanvasManager {
         this.pageObserver.observe(pageWrapper);
       }
     }
+    if (token !== this.renderToken) return;
 
     this.renderPagingBar(activePages);
     this.initScrollSync();
@@ -215,7 +221,6 @@ export class CanvasManager {
           try {
             btn.disabled = true;
             Toast.show(`Duplicating page ${pageNum}...`, 'info');
-            await pdfEngine.duplicatePage(pageNum - 1);
             store.duplicatePage(pageNum);
             Toast.show(`Page ${pageNum} duplicated!`, 'success');
           } catch (err) {
@@ -228,8 +233,8 @@ export class CanvasManager {
           try {
             btn.disabled = true;
             Toast.show(`Inserting blank page after page ${pageNum}...`, 'info');
-            await pdfEngine.insertBlankPage(pageNum - 1);
-            store.addBlankPage(pageNum - 1);
+            // pageNum is a logical number; insert after its position in the current order
+            store.addBlankPage(store.getState().pageOrder.indexOf(pageNum));
             Toast.show(`Blank page inserted after page ${pageNum}!`, 'success');
           } catch (err) {
             console.error(err);
@@ -269,11 +274,14 @@ export class CanvasManager {
     this.renderedPages.add(pageNum);
 
     const state = store.getState();
-    const page = await pdfEngine.getPage(pageNum);
+    const source = store.getPageSource(pageNum);
     const rotation = state.pageRotations[pageNum] || 0;
 
-    // Render PDF base canvas
-    const viewport = await pdfEngine.renderPageToCanvas(page, refs.canvas, state.scale, rotation);
+    // Render PDF base canvas (a blank page has no source: draw a white A4 sheet instead)
+    const page = source ? await pdfEngine.getPage(source) : null;
+    const viewport = page
+      ? await pdfEngine.renderPageToCanvas(page, refs.canvas, state.scale, rotation)
+      : pdfEngine.renderBlankPageToCanvas(refs.canvas, state.scale, rotation);
 
     // Size overlays to match viewport
     const width = viewport.width;
@@ -293,8 +301,9 @@ export class CanvasManager {
     refs.domLayer.style.width = `${width}px`;
     refs.domLayer.style.height = `${height}px`;
 
-    // Render text layer for search and inline editing
-    await this.renderTextLayer(page, refs.textLayer, state.scale, rotation, pageNum);
+    // Render text layer for search and inline editing (blank pages have no text)
+    if (page) await this.renderTextLayer(page, refs.textLayer, state.scale, rotation, pageNum);
+    else refs.textLayer.innerHTML = '';
 
     // Render annotations
     this.renderAnnotations(pageNum);
@@ -361,16 +370,18 @@ export class CanvasManager {
             const wrapW = refs.wrap.clientWidth || 1;
             const wrapH = refs.wrap.clientHeight || 1;
 
+            const geo = geometryFromCluster(cluster, wrapW, wrapH, store.getState().scale || 1, { padY: 2 });
             const textAnn = {
               id: uid('text'),
               replacedClusterId: cluster.id,
               type: 'text',
               text: cluster.str,
-              x: cluster.vx / wrapW,
-              y: cluster.top / wrapH,
+              x: geo.x,
+              y: geo.y,
               width: (cluster.width + 12) / wrapW,
-              height: (cluster.height + 6) / wrapH,
-              fontSize: cluster.fontSize,
+              height: geo.height,
+              fontSize: geo.fontSize,
+              fontId: cluster.fontId,
               fontFamily: TextClustering.detectFontFamily(cluster.fontName),
               bold: cluster.isBold,
               color: '#000000',
@@ -467,6 +478,13 @@ export class CanvasManager {
     CanvasEventsHandler.startBoxDrawing(pageNum, toolType, startPos, wrap);
   }
 
+  /** Compact fingerprint of everything that changes which pages exist and how they look. */
+  structureSignature(state) {
+    return JSON.stringify([
+      state.pageOrder, [...state.deletedPages], state.pageRotations, state.pageSources, state.pageCount
+    ]);
+  }
+
   bindGlobalEvents() {
     store.subscribe((event, state, payload) => {
       if (event === 'document-loaded' || event === 'scale-changed' || event === 'pages-reordered' || event === 'page-added' || event === 'page-duplicated') {
@@ -484,6 +502,9 @@ export class CanvasManager {
           const el = this.pageElements.get(payload.pageNum);
           if (el) el.wrap.remove();
         }
+      } else if ((event === 'undo-performed' || event === 'redo-performed') && this.structureSignature(state) !== this.lastStructureSig) {
+        // The undo/redo changed page structure (order, deleted, rotated, duplicated pages): rebuild the view.
+        this.renderDocument();
       } else if (event === 'undo-performed' || event === 'redo-performed' || event === 'watermark-updated' || event === 'pagenumbers-updated') {
         for (let p = 1; p <= state.pageCount; p++) {
           if (!state.deletedPages.has(p)) {
@@ -495,9 +516,11 @@ export class CanvasManager {
 
     if (typeof window !== 'undefined') {
       window.addEventListener('click', (e) => {
-        if (!e.target.closest('.annot-item') && !e.target.closest('.tool-btn')) {
-          this.deselectAnnotation();
-        }
+        // Only a click on the document itself clears the selection. Clicks in the properties panel, toolbars,
+        // popovers or the floating format bar are *operating on* the selection and must keep it.
+        const onDocument = e.target.closest && e.target.closest('#document-viewport');
+        const onObject = e.target.closest && e.target.closest('.annot-item, .annot-bubble-toolbar, .page-quick-actions');
+        if (onDocument && !onObject) this.deselectAnnotation();
       });
 
       window.addEventListener('keydown', (e) => {
@@ -506,6 +529,31 @@ export class CanvasManager {
             e.preventDefault();
             const { pageNum, ann } = this.selectedAnnotation;
             store.removeAnnotation(pageNum, ann.id);
+            this.deselectAnnotation();
+          } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'd' && this.selectedAnnotation) {
+            // Duplicate the selected object (and stop the browser's "bookmark page" shortcut)
+            e.preventDefault();
+            const { pageNum, ann } = this.selectedAnnotation;
+            const copy = { ...ann, id: uid(ann.type || 'annot'), x: Math.min(0.95, ann.x + 0.02), y: Math.min(0.95, ann.y + 0.02) };
+            if (Array.isArray(ann.points)) copy.points = ann.points.map((pt) => ({ ...pt }));
+            store.addAnnotation(pageNum, copy);
+            const newEl = document.getElementById(`annot-${copy.id}`);
+            if (newEl) this.selectAnnotation(pageNum, copy, newEl);
+          } else if (this.selectedAnnotation && ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key)) {
+            // Nudge the selected object: 1px, or 10px with Shift
+            e.preventDefault();
+            const { pageNum, ann } = this.selectedAnnotation;
+            const refs = this.pageElements.get(pageNum);
+            const wpx = refs ? refs.wrap.clientWidth || 1 : 1;
+            const hpx = refs ? refs.wrap.clientHeight || 1 : 1;
+            const step = e.shiftKey ? 10 : 1;
+            const dx = e.key === 'ArrowLeft' ? -step : e.key === 'ArrowRight' ? step : 0;
+            const dy = e.key === 'ArrowUp' ? -step : e.key === 'ArrowDown' ? step : 0;
+            store.updateAnnotation(pageNum, ann.id, {
+              x: Math.max(0, Math.min(1 - (ann.width || 0), ann.x + dx / wpx)),
+              y: Math.max(0, Math.min(1 - (ann.height || 0), ann.y + dy / hpx))
+            });
+          } else if (e.key === 'Escape' && this.selectedAnnotation) {
             this.deselectAnnotation();
           } else if (e.key === 'PageDown') {
             e.preventDefault();

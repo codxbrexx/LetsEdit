@@ -13,6 +13,7 @@
  * - Optional separator divider lines below header and above footer
  */
 
+import { parsePageRange } from '../../../utils/page-range.js';
 import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
 
 export class HeaderFooterOps {
@@ -50,24 +51,8 @@ export class HeaderFooterOps {
     if (rangeRule === 'odd') return pageNumber % 2 !== 0;
     if (rangeRule === 'even') return pageNumber % 2 === 0;
 
-    // Parse specific ranges like "2-5, 8, 10-12"
-    const parts = String(rangeRule).split(',').map(s => s.trim()).filter(Boolean);
-    for (const part of parts) {
-      if (part.includes('-')) {
-        const [startStr, endStr] = part.split('-').map(s => s.trim());
-        const start = parseInt(startStr, 10);
-        const end = parseInt(endStr, 10);
-        if (!isNaN(start) && !isNaN(end) && pageNumber >= start && pageNumber <= end) {
-          return true;
-        }
-      } else {
-        const single = parseInt(part, 10);
-        if (!isNaN(single) && pageNumber === single) {
-          return true;
-        }
-      }
-    }
-    return false;
+    // Specific ranges like "2-5, 8, 10-12" (strict: typos throw a readable error)
+    return parsePageRange(rangeRule, totalPages).includes(pageNumber - 1);
   }
 
   /**

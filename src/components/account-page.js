@@ -6,6 +6,7 @@
  * - account-tabs.js: Profile, telemetry, Pro plan, API tokens, and 2FA
  */
 
+import { escapeHtml } from '../utils/pdfjs-helpers.js';
 import { store } from '../core/state-store.js';
 import { Toast } from './toast.js';
 import { router } from '../core/router.js';
@@ -146,7 +147,7 @@ export class AccountPage {
             <div class="account-user-card">
               <div class="account-avatar-large">${initials}</div>
               <div class="account-user-info">
-                <h3>${user.name}</h3>
+                <h3>${escapeHtml(user.name)}</h3>
                 <p>${user.email}</p>
                 <span class="account-status-pill"><span class="status-indicator"></span> Pro Member</span>
               </div>

@@ -4,6 +4,7 @@
  * with standard DeviceRGB OutputIntents, XMP schema embedding, and deep validation reports.
  */
 
+import { escapeHtml } from '../utils/pdfjs-helpers.js';
 import { pdfEngine } from '../core/pdf-engine.js';
 import { store } from '../core/state-store.js';
 import { Toast } from './toast.js';
@@ -306,7 +307,7 @@ export class PdfaModal {
         <div>${checksHtml}</div>
       `;
     } catch (e) {
-      reportEl.innerHTML = `<div style="color:#ef4444; font-size:12px; padding:8px;">Validation error: ${e.message}</div>`;
+      reportEl.innerHTML = `<div style="color:#ef4444; font-size:12px; padding:8px;">Validation error: ${escapeHtml(e.message)}</div>`;
     }
   }
 

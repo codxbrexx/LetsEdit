@@ -10,6 +10,7 @@ import { openMobileQrModal, openCloudStorageModal } from './workflow-modals.js';
 import { compareModal } from '../compare-modal.js';
 import { Toast } from '../toast.js';
 import { downloadBlob, formatFileSize } from '../../utils/helpers.js';
+import { escapeHtml } from '../../utils/pdfjs-helpers.js';
 import { PageOperations } from '../../core/engine/page-ops.js';
 
 export function renderSuccessScreen(manager) {
@@ -19,6 +20,8 @@ export function renderSuccessScreen(manager) {
   let subtitleText = 'Your document has been processed in your browser and is ready to download.';
   if (manager.lastOperationMetrics && manager.lastOperationMetrics.savingsPercent > 0) {
     subtitleText = `Your PDF is now ${manager.lastOperationMetrics.savingsPercent}% smaller! Reduced from ${formatFileSize(manager.lastOperationMetrics.originalSize)} to ${formatFileSize(manager.lastOperationMetrics.compressedSize)}.`;
+  } else if (t.id === 'compress' && manager.lastOperationMetrics) {
+    subtitleText = 'This PDF is already well optimized, so its size could not be reduced further. Your original quality is untouched.';
   } else if (t.id === 'merge') {
     subtitleText = 'Your documents have been seamlessly combined into 1 unified PDF document.';
   } else if (t.id === 'split') {
@@ -146,7 +149,7 @@ export function renderSuccessScreen(manager) {
               <svg width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline></svg>
             </div>
             <div style="overflow: hidden;">
-              <strong style="display: block; font-size: 15px; color: var(--text-main); text-overflow: ellipsis; overflow: hidden; white-space: nowrap;">${manager.processedFilename}</strong>
+              <strong style="display: block; font-size: 15px; color: var(--text-main); text-overflow: ellipsis; overflow: hidden; white-space: nowrap;">${escapeHtml(manager.processedFilename)}</strong>
               <span style="font-size: 13px; color: var(--text-muted);">${formatFileSize(manager.processedBlob ? manager.processedBlob.size : 0)}</span>
             </div>
           </div>
@@ -415,11 +418,11 @@ export function renderSuccessScreen(manager) {
             <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px; font-size: 12px; color: var(--text-muted);">
               <div style="background: rgba(255,255,255,0.7); border: 1px solid rgba(67, 56, 202, 0.15); border-radius: 8px; padding: 8px;">
                 <div style="font-weight: 700; color: #1e1b4b; margin-bottom: 2px; font-size: 10px; text-transform: uppercase;">Headers</div>
-                <div style="font-size: 11px;">L: ${manager.lastHeaderFooterResult.zones?.leftHeader || '—'} | C: ${manager.lastHeaderFooterResult.zones?.centerHeader || '—'} | R: ${manager.lastHeaderFooterResult.zones?.rightHeader || '—'}</div>
+                <div style="font-size: 11px;">L: ${escapeHtml(manager.lastHeaderFooterResult.zones?.leftHeader || '—')} | C: ${escapeHtml(manager.lastHeaderFooterResult.zones?.centerHeader || '—')} | R: ${escapeHtml(manager.lastHeaderFooterResult.zones?.rightHeader || '—')}</div>
               </div>
               <div style="background: rgba(255,255,255,0.7); border: 1px solid rgba(67, 56, 202, 0.15); border-radius: 8px; padding: 8px;">
                 <div style="font-weight: 700; color: #1e1b4b; margin-bottom: 2px; font-size: 10px; text-transform: uppercase;">Footers</div>
-                <div style="font-size: 11px;">L: ${manager.lastHeaderFooterResult.zones?.leftFooter || '—'} | C: ${manager.lastHeaderFooterResult.zones?.centerFooter || '—'} | R: ${manager.lastHeaderFooterResult.zones?.rightFooter || '—'}</div>
+                <div style="font-size: 11px;">L: ${escapeHtml(manager.lastHeaderFooterResult.zones?.leftFooter || '—')} | C: ${escapeHtml(manager.lastHeaderFooterResult.zones?.centerFooter || '—')} | R: ${escapeHtml(manager.lastHeaderFooterResult.zones?.rightFooter || '—')}</div>
               </div>
             </div>
           </div>
@@ -575,7 +578,7 @@ export function renderSuccessScreen(manager) {
         <!-- Primary Download Button -->
         <button class="workflow-primary-cta" id="btn-success-download" style="background: ${t.color}; width: 100%; justify-content: center; font-size: 16px; padding: 14px 20px;">
           <svg width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"></path></svg>
-          <span>Download ${manager.processedFilename}</span>
+          <span>Download ${escapeHtml(manager.processedFilename)}</span>
         </button>
 
         <!-- iLovePDF-Style Quick Cloud Export & Sharing Bar -->

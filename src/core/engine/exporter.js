@@ -10,9 +10,11 @@
  *  3. All text annotations store fontId (canonical FontRegistry key).
  */
 
-import { PDFDocument, rgb, degrees, StandardFonts, PDFName, PDFString } from 'pdf-lib';
+import { PDFDocument, rgb, degrees, StandardFonts, PDFName, PDFString, LineCapStyle, BlendMode } from 'pdf-lib';
 import { hexToRgb } from '../../utils/helpers.js';
-import { applyPdfEncryption } from '../pdf-crypto.js';
+import { lineEnds, arrowHead, toPagePoints } from '../canvas/vector-renderer.js';
+import { markupPageRects } from '../canvas/text-markup.js';
+import { encryptPdfBytes } from '../pdf-security.js';
 import { redactPageContentStreams } from '../pdf-redactor.js';
 import {
   fetchFontBytes,
@@ -21,6 +23,66 @@ import {
 } from '../font-registry.js';
 
 export class PdfExporter {
+  /**
+   * Text markup as a genuine PDF annotation (/Highlight, /Underline, /StrikeOut) with QuadPoints and an appearance
+   * stream, so it shows in every viewer (including ones that do not synthesise appearances) and stays editable
+   * in Acrobat and other annotation tools.
+   */
+  static addMarkupAnnotation(doc, page, ann, pWidth, pHeight) {
+    const rects = markupPageRects(ann).map((r) => ({
+      x: r.x * pWidth,
+      y: pHeight - (r.y + r.height) * pHeight,
+      w: r.width * pWidth,
+      h: r.height * pHeight
+    }));
+    if (rects.length === 0) return;
+    const { r, g, b } = hexToRgb(ann.color || '#ffe14d');
+    const rgbStr = `${(r / 255).toFixed(3)} ${(g / 255).toFixed(3)} ${(b / 255).toFixed(3)}`;
+    const opacity = ann.opacity ?? (ann.markupType === 'highlight' ? 0.4 : 1);
+    const type = ann.markupType === 'underline' ? 'Underline' : ann.markupType === 'strikeout' ? 'StrikeOut' : 'Highlight';
+
+    const x0 = Math.min(...rects.map((q) => q.x));
+    const y0 = Math.min(...rects.map((q) => q.y));
+    const x1 = Math.max(...rects.map((q) => q.x + q.w));
+    const y1 = Math.max(...rects.map((q) => q.y + q.h));
+
+    let content = '';
+    if (type === 'Highlight') {
+      content = `/GS0 gs ${rgbStr} rg\n` + rects.map((q) => `${q.x.toFixed(2)} ${q.y.toFixed(2)} ${q.w.toFixed(2)} ${q.h.toFixed(2)} re f`).join('\n');
+    } else {
+      content = `/GS0 gs ${rgbStr} RG\n` + rects.map((q) => {
+        const lw = Math.max(0.75, q.h * 0.07);
+        const ly = type === 'Underline' ? q.y + q.h * 0.1 : q.y + q.h * 0.48;
+        return `${lw.toFixed(2)} w ${q.x.toFixed(2)} ${ly.toFixed(2)} m ${(q.x + q.w).toFixed(2)} ${ly.toFixed(2)} l S`;
+      }).join('\n');
+    }
+
+    const ctx = doc.context;
+    const gs = { Type: 'ExtGState', ca: opacity, CA: opacity };
+    if (type === 'Highlight') gs.BM = 'Multiply'; // text underneath stays crisp
+    const ap = ctx.stream(content, {
+      Type: 'XObject',
+      Subtype: 'Form',
+      BBox: [x0, y0, x1, y1],
+      Resources: { ExtGState: { GS0: gs } }
+    });
+    const apRef = ctx.register(ap);
+    const quad = rects.flatMap((q) => [q.x, q.y + q.h, q.x + q.w, q.y + q.h, q.x, q.y, q.x + q.w, q.y]);
+    const annot = ctx.obj({
+      Type: 'Annot',
+      Subtype: type,
+      Rect: [x0, y0, x1, y1],
+      QuadPoints: quad,
+      C: [r / 255, g / 255, b / 255],
+      CA: opacity,
+      F: 4,
+      NM: PDFString.of(ann.id || 'markup'),
+      Contents: PDFString.of((ann.text || '').replace(/[^\x20-\x7E]/g, ' ').slice(0, 500)),
+      AP: { N: apRef }
+    });
+    page.node.addAnnot(ctx.register(annot));
+  }
+
   /**
    * Resolves and embeds a font into a PDFDocument, with Google Fonts TTF priority
    * and pdf-lib StandardFont fallback.
@@ -101,6 +163,7 @@ export class PdfExporter {
     }
 
     const numSourcePages = sourceDoc.getPageCount();
+    const radioGroups = new Map(); // radio group name -> PDFRadioGroup
 
     // Determine target page sequence from pageOrder
     const isDeleted = (p) => state.deletedPages?.has ? state.deletedPages.has(p) : false;
@@ -110,11 +173,17 @@ export class PdfExporter {
 
     const totalPages = targetOrder.length;
 
+    // Pages carrying an explicit black redaction: flattened after saving so the covered text really is gone.
+    const blackoutPages = new Set();
+
     for (let outIdx = 0; outIdx < totalPages; outIdx++) {
       const origPage = targetOrder[outIdx];
       let copiedPage;
-      if (origPage <= numSourcePages) {
-        [copiedPage] = await finalDoc.copyPages(sourceDoc, [origPage - 1]);
+      // Logical page -> page of the loaded PDF it shows (0 = inserted blank page)
+      const hasSourceMap = state.pageSources && Object.prototype.hasOwnProperty.call(state.pageSources, origPage);
+      const sourcePage = hasSourceMap ? state.pageSources[origPage] : (origPage <= numSourcePages ? origPage : 0);
+      if (sourcePage > 0 && sourcePage <= numSourcePages) {
+        [copiedPage] = await finalDoc.copyPages(sourceDoc, [sourcePage - 1]);
         finalDoc.addPage(copiedPage);
       } else {
         copiedPage = finalDoc.addPage([595.28, 841.89]);
@@ -155,8 +224,17 @@ export class PdfExporter {
           const normH = typeof ann.height === 'number' ? ann.height : 0.05;
           const pdfX = normX * pWidth;
           const pdfY = pHeight - (normY * pHeight) - (normH * pHeight);
-          redactionBoxes.push({ x: pdfX, y: pdfY, width: normW * pWidth, height: normH * pHeight });
-          if (ann.replacedText) textTargets.push(ann.replacedText);
+          // A Find & Replace hit is a *partial* edit of a line: purge only the matched glyphs (below) and
+          // never wipe the whole text operation that happens to start inside its box.
+          const isPartialReplace = !!(ann.replacedText && !ann.replacedClusterId);
+          if (!isPartialReplace) {
+            redactionBoxes.push({ x: pdfX, y: pdfY, width: normW * pWidth, height: normH * pHeight });
+          }
+          if (ann.replacedText) {
+            textTargets.push(isPartialReplace
+              ? { text: ann.replacedText, padWidthPt: ann.replacedWidthPt, fontSizePt: ann.fontSize }
+              : ann.replacedText);
+          }
         }
       }
 
@@ -181,6 +259,7 @@ export class PdfExporter {
 
         if (ann.type === 'whiteout') {
           const isBlackout = ann.color === '#000000' || ann.isBlackout;
+          if (isBlackout) blackoutPages.add(outIdx + 1);
           copiedPage.drawRectangle({
             x: pdfX, y: pdfY, width: pdfW, height: pdfH,
             color: isBlackout ? rgb(0, 0, 0) : rgb(1, 1, 1),
@@ -189,7 +268,9 @@ export class PdfExporter {
 
         } else if (ann.type === 'text') {
           if (ann.hasUnderlay) {
-            copiedPage.drawRectangle({ x: pdfX - 2, y: pdfY - 2, width: pdfW + 4, height: pdfH + 4, color: rgb(1, 1, 1), borderWidth: 0 });
+            // Cover the original glyphs: at least the width of the text that was replaced
+            const coverW = Math.max(pdfW, (ann.coverWidth || 0) * pWidth);
+            copiedPage.drawRectangle({ x: pdfX - 2, y: pdfY - 2, width: coverW + 4, height: pdfH + 4, color: rgb(1, 1, 1), borderWidth: 0 });
           }
 
           // Resolve the font — with bold & italic variants support
@@ -197,8 +278,8 @@ export class PdfExporter {
           const font = await PdfExporter.resolveFont(finalDoc, fontId, fontCache, !!ann.bold, !!ann.italic);
 
           const { r, g, b } = hexToRgb(ann.color || '#000000');
-          // Scale font size from screen coordinates to PDF page coordinates
-          const fontSize = Math.max(4, (ann.fontSize || 14) * (pWidth / 600));
+          // fontSize is stored in PDF points (zoom independent)
+          const fontSize = Math.max(4, ann.fontSize || 14);
 
           try {
             // Sanitize curly quotes, dashes, and unicode symbols for pdf-lib fonts
@@ -238,7 +319,8 @@ export class PdfExporter {
               drawX = pdfX + Math.max(0, pdfW - textWidth);
             }
 
-            const drawY = pdfY + (pdfH * 0.2);
+            // Baseline = top of the line box + 0.95 * font size (same rule the on-screen renderer uses)
+            const drawY = pHeight - (normY * pHeight) - 0.95 * fontSize;
 
             copiedPage.drawText(cleanText, {
               x: drawX,
@@ -294,7 +376,9 @@ export class PdfExporter {
               x: pdfX, y: pdfY, width: pdfW, height: pdfH,
               borderColor: rgb(sr / 255, sg / 255, sb / 255),
               borderWidth: ann.strokeWidth || 2,
-              color: fill ? rgb(fill.r / 255, fill.g / 255, fill.b / 255) : undefined
+              color: fill ? rgb(fill.r / 255, fill.g / 255, fill.b / 255) : undefined,
+              opacity: ann.opacity ?? 1,
+              borderOpacity: ann.opacity ?? 1
             });
           } else if (ann.shapeType === 'ellipse') {
             copiedPage.drawEllipse({
@@ -302,13 +386,17 @@ export class PdfExporter {
               xScale: pdfW / 2, yScale: pdfH / 2,
               borderColor: rgb(sr / 255, sg / 255, sb / 255),
               borderWidth: ann.strokeWidth || 2,
-              color: fill ? rgb(fill.r / 255, fill.g / 255, fill.b / 255) : undefined
+              color: fill ? rgb(fill.r / 255, fill.g / 255, fill.b / 255) : undefined,
+              opacity: ann.opacity ?? 1,
+              borderOpacity: ann.opacity ?? 1
             });
           } else if (ann.shapeType === 'line' || ann.shapeType === 'arrow') {
-            const startX = pdfX;
-            const startY = pdfY + pdfH;
-            const endX = pdfX + pdfW;
-            const endY = pdfY;
+            // End points follow the direction the user dragged (flipX / flipY) and flat (horizontal/vertical) lines.
+            const e = lineEnds(ann, pdfW, pdfH); // measured from the top-left of the box, y pointing down
+            const startX = pdfX + e.x1;
+            const startY = pdfY + (pdfH - e.y1);
+            const endX = pdfX + e.x2;
+            const endY = pdfY + (pdfH - e.y2);
             const thickness = ann.strokeWidth || 2;
             const strokeColor = rgb(sr / 255, sg / 255, sb / 255);
 
@@ -316,30 +404,26 @@ export class PdfExporter {
               start: { x: startX, y: startY },
               end: { x: endX, y: endY },
               thickness,
-              color: strokeColor
+              color: strokeColor,
+              opacity: ann.opacity ?? 1,
+              lineCap: LineCapStyle.Round
             });
 
             if (ann.shapeType === 'arrow') {
-              const angle = Math.atan2(endY - startY, endX - startX);
-              const headLen = Math.max(8, thickness * 3.5);
-              const angleOffset = Math.PI / 6;
-
-              const head1X = endX - headLen * Math.cos(angle - angleOffset);
-              const head1Y = endY - headLen * Math.sin(angle - angleOffset);
-              const head2X = endX - headLen * Math.cos(angle + angleOffset);
-              const head2Y = endY - headLen * Math.sin(angle + angleOffset);
-
-              copiedPage.drawLine({
-                start: { x: endX, y: endY },
-                end: { x: head1X, y: head1Y },
-                thickness,
-                color: strokeColor
-              });
-              copiedPage.drawLine({
-                start: { x: endX, y: endY },
-                end: { x: head2X, y: head2Y },
-                thickness,
-                color: strokeColor
+              // Filled triangular head, identical geometry to the on-screen SVG (computed in y-down space, then flipped)
+              const head = arrowHead(e.x1, e.y1, e.x2, e.y2, thickness);
+              // drawSvgPath is y-down relative to its origin; with origin (0,0) a PDF y of Y is written as -Y
+              const d = head
+                .map(([hx, hy], i) => `${i === 0 ? 'M' : 'L'}${(pdfX + hx).toFixed(2)} ${(-(pdfY + (pdfH - hy))).toFixed(2)}`)
+                .join(' ') + ' Z';
+              copiedPage.drawSvgPath(d, {
+                x: 0,
+                y: 0,
+                color: strokeColor,
+                borderColor: strokeColor,
+                borderWidth: 1,
+                opacity: ann.opacity ?? 1,
+                borderOpacity: ann.opacity ?? 1
               });
             }
           }
@@ -365,18 +449,27 @@ export class PdfExporter {
             const { r, g, b } = hexToRgb(ann.color || '#ff0000');
             const strokeColor = rgb(r / 255, g / 255, b / 255);
             const thickness = (ann.strokeWidth || 3) * (pWidth / 600);
+            // One continuous path: smooth round joins, and translucent strokes do not double up where they overlap.
+            // points are stored 0..1 inside the object's box: map them to page coordinates
+            const d = toPagePoints(ann)
+              .map((pt, i) => `${i === 0 ? 'M' : 'L'}${(pt.x * pWidth).toFixed(2)} ${(pt.y * pHeight).toFixed(2)}`)
+              .join(' ');
+            copiedPage.drawSvgPath(d, {
+              x: 0,
+              y: pHeight,
+              borderColor: strokeColor,
+              borderWidth: thickness,
+              borderOpacity: ann.opacity ?? (ann.isHighlighter ? 0.4 : 1.0),
+              borderLineCap: LineCapStyle.Round,
+              ...(ann.isHighlighter ? { blendMode: BlendMode.Multiply } : {})
+            });
+          }
 
-            for (let i = 0; i < ann.points.length - 1; i++) {
-              const pt1 = ann.points[i];
-              const pt2 = ann.points[i + 1];
-              copiedPage.drawLine({
-                start: { x: pt1.x * pWidth, y: pHeight - (pt1.y * pHeight) },
-                end: { x: pt2.x * pWidth, y: pHeight - (pt2.y * pHeight) },
-                thickness,
-                color: strokeColor,
-                opacity: ann.isHighlighter ? 0.4 : 1.0
-              });
-            }
+        } else if (ann.type === 'markup') {
+          try {
+            PdfExporter.addMarkupAnnotation(finalDoc, copiedPage, ann, pWidth, pHeight);
+          } catch (markupErr) {
+            console.error('Failed to export text markup:', markupErr);
           }
 
         } else if (ann.type === 'link') {
@@ -407,18 +500,25 @@ export class PdfExporter {
               cb.addToPage(copiedPage, { x: pdfX, y: pdfY, width: Math.max(16, pdfW), height: Math.max(16, pdfH) });
               if (ann.checked) cb.check();
             } else if (ann.formType === 'radio') {
-              const radioGroup = form.createRadioGroup(`rg_${ann.groupName || 'default'}`);
+              // One PDF radio group per group name; later radios in the same group join it instead of failing
+              const groupName = `rg_${ann.groupName || 'default'}`;
+              if (!radioGroups.has(groupName)) radioGroups.set(groupName, form.createRadioGroup(groupName));
+              const radioGroup = radioGroups.get(groupName);
               radioGroup.addOptionToPage(`opt_${ann.id}`, copiedPage, { x: pdfX, y: pdfY, width: Math.max(16, pdfW), height: Math.max(16, pdfH) });
               if (ann.checked) radioGroup.select(`opt_${ann.id}`);
             } else if (ann.formType === 'dropdown') {
               const dd = form.createDropdown(`dd_${ann.id}`);
-              dd.addToPage(copiedPage, { x: pdfX, y: pdfY, width: Math.max(80, pdfW), height: Math.max(20, pdfH) });
+              const ddH = Math.max(20, pdfH);
+              dd.addToPage(copiedPage, { x: pdfX, y: pdfY, width: Math.max(80, pdfW), height: ddH });
+              dd.setFontSize(Math.max(8, Math.min(14, ddH * 0.5)));
               const opts = ann.options || ['Option 1', 'Option 2', 'Option 3'];
               dd.addOptions(opts);
               if (ann.value && opts.includes(ann.value)) dd.select(ann.value);
             } else {
               const tf = form.createTextField(`tf_${ann.id}`);
               tf.addToPage(copiedPage, { x: pdfX, y: pdfY, width: pdfW, height: pdfH });
+              if (ann.formType === 'textarea') tf.enableMultiline();
+              tf.setFontSize(ann.formType === 'textarea' ? 11 : Math.max(8, Math.min(14, pdfH * 0.5)));
               if (ann.value) tf.setText(ann.value);
             }
           } catch (formErr) {
@@ -531,11 +631,28 @@ export class PdfExporter {
       try { finalDoc.getForm().flatten(); } catch {}
     }
 
-    // Apply standard PDF encryption if configured
-    if (state.exportPassword && state.exportPassword.userPassword) {
-      applyPdfEncryption(finalDoc, state.exportPassword.userPassword, state.exportPassword.ownerPassword, state.exportPassword.permissions);
+    let plainBytes = await finalDoc.save({ updateMetadata: false });
+    PdfExporter.lastNotice = null;
+
+    // Permanent (black) redaction: stripping content streams cannot reach text in embedded CID fonts, so the
+    // affected pages are re-rendered with the boxes burned in and no text objects left. Browser only (needs a canvas).
+    if (blackoutPages.size > 0 && typeof document !== 'undefined') {
+      const { redactWithPdfJs } = await import('./redact-visual.js');
+      const res = await redactWithPdfJs(plainBytes, { forcePages: [...blackoutPages], keepMetadata: true, boxes: [] });
+      plainBytes = res.bytes;
+      const n = blackoutPages.size;
+      PdfExporter.lastNotice = `${n} page${n === 1 ? '' : 's'} with permanent redactions ${n === 1 ? 'was' : 'were'} flattened to images, so the covered text cannot be recovered.`;
     }
 
-    return await finalDoc.save({ updateMetadata: false });
+    // Apply standard PDF encryption if configured
+    if (state.exportPassword && state.exportPassword.userPassword) {
+      return await encryptPdfBytes(plainBytes, {
+        userPassword: state.exportPassword.userPassword,
+        ownerPassword: state.exportPassword.ownerPassword,
+        permissions: state.exportPassword.permissions
+      });
+    }
+
+    return plainBytes;
   }
 }

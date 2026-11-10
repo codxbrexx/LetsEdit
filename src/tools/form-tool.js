@@ -5,7 +5,6 @@
 
 import { store } from '../core/state-store.js';
 import { uid } from '../utils/helpers.js';
-import { Toast } from '../components/toast.js';
 
 export class FormTool {
   static addField(formType = 'text', pageNum = 1, x = null, y = null) {
@@ -40,6 +39,5 @@ export class FormTool {
       checked: false
     });
 
-    Toast.success(`Added ${formType} field! Drag to position.`);
   }
 }

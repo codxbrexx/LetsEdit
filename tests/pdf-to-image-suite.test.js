@@ -29,7 +29,8 @@ test('PDF to Image Suite - parsePageRange handles multiple syntax formats', () =
   assert.deepEqual(PdfToImageOps.parsePageRange('1-3, 5', 5), [1, 2, 3, 5]);
   assert.deepEqual(PdfToImageOps.parsePageRange('4, 2, 1', 5), [1, 2, 4]);
   assert.deepEqual(PdfToImageOps.parsePageRange([2, 4], 5), [2, 4]);
-  assert.deepEqual(PdfToImageOps.parsePageRange('99', 5), [1]); // Clamps invalid
+  assert.deepEqual(PdfToImageOps.parsePageRange('4-', 5), [4, 5]);
+  assert.throws(() => PdfToImageOps.parsePageRange('99', 5), /Page 99 does not exist/); // no silent fallback to page 1
 });
 
 test('PDF to Image Suite - createSampleRasterPdf produces valid 4-page test PDF', async () => {

@@ -13,28 +13,21 @@
 import { HeaderFooterOps } from '../../core/engine/operations/header-footer-ops.js';
 import { Toast } from '../toast.js';
 
+/** Neutral default: only a page counter. Nothing is stamped that the user did not choose. */
+export function defaultHeaderFooterConfig() {
+  return {
+    leftHeader: '', centerHeader: '', rightHeader: '',
+    leftFooter: '', centerFooter: 'Page <<Page>> of <<TotalPages>>', rightFooter: '',
+    fontFamily: 'Helvetica', fontSize: 10, color: '#334155',
+    topMargin: 36, bottomMargin: 36, leftMargin: 36, rightMargin: 36,
+    pageRange: 'all', skipFirst: false, startNumber: 1,
+    hasHeaderDivider: false, hasFooterDivider: false
+  };
+}
+
 export function renderHeaderFooterOptionsHtml(instance) {
   const totalPages = instance.uploadedFiles[0]?.pageCount || 1;
-  const cfg = instance.headerFooterConfig || {
-    leftHeader: '',
-    centerHeader: '<<Title>>',
-    rightHeader: '<<Date>>',
-    leftFooter: '<<FileName>>',
-    centerFooter: 'Page <<Page>> of <<TotalPages>>',
-    rightFooter: 'CONFIDENTIAL',
-    fontFamily: 'Helvetica',
-    fontSize: 10,
-    color: '#334155',
-    topMargin: 36,
-    bottomMargin: 36,
-    leftMargin: 36,
-    rightMargin: 36,
-    pageRange: 'all',
-    skipFirst: true,
-    startNumber: 1,
-    hasHeaderDivider: false,
-    hasFooterDivider: true
-  };
+  const cfg = instance.headerFooterConfig || defaultHeaderFooterConfig();
 
   return `
     <div class="header-footer-workspace-panel" style="display:flex; flex-direction:column; gap:16px;">
@@ -223,28 +216,7 @@ export function renderHeaderFooterOptionsHtml(instance) {
 export function bindHeaderFooterEvents(manager) {
   if (!manager) return;
 
-  if (!manager.headerFooterConfig) {
-    manager.headerFooterConfig = {
-      leftHeader: '',
-      centerHeader: '<<Title>>',
-      rightHeader: '<<Date>>',
-      leftFooter: '<<FileName>>',
-      centerFooter: 'Page <<Page>> of <<TotalPages>>',
-      rightFooter: 'CONFIDENTIAL',
-      fontFamily: 'Helvetica',
-      fontSize: 10,
-      color: '#334155',
-      topMargin: 36,
-      bottomMargin: 36,
-      leftMargin: 36,
-      rightMargin: 36,
-      pageRange: 'all',
-      skipFirst: true,
-      startNumber: 1,
-      hasHeaderDivider: false,
-      hasFooterDivider: true
-    };
-  }
+  if (!manager.headerFooterConfig) manager.headerFooterConfig = defaultHeaderFooterConfig();
 
   const container = document.querySelector('.header-footer-workspace-panel');
   if (!container) return;

@@ -11,6 +11,8 @@
  * 6. 100% client-side zero-telemetry architecture
  */
 
+import { parsePageRange } from '../../../utils/page-range.js';
+import { ownedBytes } from '../../../utils/pdfjs-helpers.js';
 import { PDFDocument, rgb, StandardFonts } from 'pdf-lib';
 import JSZip from 'jszip';
 
@@ -76,34 +78,7 @@ export class PdfToImageOps {
    * Parses selective page ranges (e.g. '1-3, 5, 8-10' or 'all')
    */
   static parsePageRange(rangeInput, totalPages = 1) {
-    if (!rangeInput || rangeInput === 'all') {
-      return Array.from({ length: totalPages }, (_, i) => i + 1);
-    }
-    if (Array.isArray(rangeInput)) {
-      return rangeInput.map(Number).filter(p => p >= 1 && p <= totalPages);
-    }
-    if (typeof rangeInput === 'number') {
-      return (rangeInput >= 1 && rangeInput <= totalPages) ? [rangeInput] : [1];
-    }
-
-    const set = new Set();
-    const parts = String(rangeInput).split(',').map(s => s.trim());
-    for (const part of parts) {
-      if (part.includes('-')) {
-        const [start, end] = part.split('-').map(Number);
-        if (!isNaN(start) && !isNaN(end)) {
-          const from = Math.max(1, Math.min(start, end));
-          const to = Math.min(totalPages, Math.max(start, end));
-          for (let p = from; p <= to; p++) set.add(p);
-        }
-      } else {
-        const p = Number(part);
-        if (!isNaN(p) && p >= 1 && p <= totalPages) set.add(p);
-      }
-    }
-
-    const sorted = Array.from(set).sort((a, b) => a - b);
-    return sorted.length > 0 ? sorted : [1];
+    return parsePageRange(rangeInput, totalPages).map(i => i + 1); // 1-based, strict
   }
 
   /**
@@ -167,6 +142,14 @@ export class PdfToImageOps {
   /**
    * Renders a single PDF page into an image Blob/Uint8Array using PDF.js and Canvas
    */
+  /** Safely release a pdf.js document (API differs across pdf.js versions). */
+  static async releasePdfJsDoc(loadTask, doc) {
+    try {
+      if (doc && typeof doc.destroy === 'function') await doc.destroy();
+      else if (loadTask && typeof loadTask.destroy === 'function') await loadTask.destroy();
+    } catch { /* already released */ }
+  }
+
   static async renderPageToImage(pdfData, pageNum = 1, options = {}) {
     if (!pdfData) throw new Error('No PDF bytes supplied to render');
 
@@ -177,12 +160,17 @@ export class PdfToImageOps {
 
     // Browser environment with PDF.js
     if (typeof window !== 'undefined' && typeof document !== 'undefined') {
-      const pdfjs = await import('pdfjs-dist');
-      const loadTask = pdfjs.getDocument({
-        data: pdfData instanceof Uint8Array ? pdfData : new Uint8Array(pdfData),
-        cMapPacked: true
-      });
-      const doc = await loadTask.promise;
+      const reused = options.pdfjsDoc || null;
+      let loadTask = null;
+      let doc = reused;
+      if (!doc) {
+        const pdfjs = await import('pdfjs-dist');
+        loadTask = pdfjs.getDocument({
+          data: ownedBytes(pdfData),
+          cMapPacked: true
+        });
+        doc = await loadTask.promise;
+      }
       const totalPages = doc.numPages;
       const targetPage = Math.max(1, Math.min(totalPages, pageNum));
 
@@ -204,7 +192,8 @@ export class PdfToImageOps {
       const blob = await new Promise(res => canvas.toBlob(res, mime, quality));
       const bytes = new Uint8Array(await blob.arrayBuffer());
       const dataUrl = canvas.toDataURL(mime, quality);
-      doc.destroy();
+      page.cleanup?.();
+      if (!reused) await this.releasePdfJsDoc(loadTask, doc);
 
       return {
         success: true,
@@ -266,14 +255,16 @@ export class PdfToImageOps {
     const baseName = options.baseName || 'document';
 
     let totalPages = 1;
+    let sharedTask = null;
+    let sharedDoc = null;
     if (typeof window !== 'undefined') {
       const pdfjs = await import('pdfjs-dist');
-      const doc = await pdfjs.getDocument({
-        data: pdfData instanceof Uint8Array ? pdfData : new Uint8Array(pdfData),
+      sharedTask = pdfjs.getDocument({
+        data: ownedBytes(pdfData),
         cMapPacked: true
-      }).promise;
-      totalPages = doc.numPages;
-      doc.destroy();
+      });
+      sharedDoc = await sharedTask.promise;
+      totalPages = sharedDoc.numPages;
     } else {
       const srcDoc = await PDFDocument.load(pdfData);
       totalPages = srcDoc.getPageCount();
@@ -284,6 +275,7 @@ export class PdfToImageOps {
     const renderedImages = [];
     let totalBytes = 0;
 
+    try {
     for (let i = 0; i < pagesToRender.length; i++) {
       const pageNum = pagesToRender[i];
       if (onProgress) {
@@ -297,7 +289,8 @@ export class PdfToImageOps {
 
       const imgResult = await this.renderPageToImage(pdfData, pageNum, {
         ...options,
-        baseName
+        baseName,
+        pdfjsDoc: sharedDoc
       });
 
       const fileName = this.formatPageFileName(baseName, pageNum, totalPages, ext);
@@ -310,6 +303,9 @@ export class PdfToImageOps {
         width: imgResult.width,
         height: imgResult.height
       });
+    }
+    } finally {
+      if (sharedDoc) await this.releasePdfJsDoc(sharedTask, sharedDoc);
     }
 
     const zipBytes = await zip.generateAsync({

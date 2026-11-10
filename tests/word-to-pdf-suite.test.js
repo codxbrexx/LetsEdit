@@ -109,3 +109,14 @@ test('Word to PDF Suite - handleWordToPdfRequest serves sample and convert endpo
   assert.ok(convertJson.report.headingsCount >= 2);
   assert.ok(convertJson.pdfBase64.length > 100);
 });
+
+test('Word to PDF Suite - pageSize option changes the page dimensions', async () => {
+  const docx = await WordToPdfOps.createSampleDocxFile();
+  const sizes = { a4: [595, 842], letter: [612, 792], legal: [612, 1008] };
+  for (const [name, [w, h]] of Object.entries(sizes)) {
+    const out = await WordToPdfOps.wordToPdf(docx, { pageSize: name });
+    const bytes = out.pdfBytes || out;
+    const page = (await PDFDocument.load(bytes)).getPage(0).getSize();
+    assert.ok(Math.abs(page.width - w) < 1 && Math.abs(page.height - h) < 1, `${name}: ${page.width}x${page.height}`);
+  }
+});

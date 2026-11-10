@@ -7,6 +7,11 @@
  * 3. Submit cryptographically verified signature payloads to the backend API.
  */
 
+/** Only allow plain hex colours from server data inside inline styles. */
+function safeCssColor(c) {
+  return /^#[0-9a-f]{3,8}$/i.test(String(c || '')) ? c : '#64748b';
+}
+import { ownedBytes, escapeHtml } from '../utils/pdfjs-helpers.js';
 import * as pdfjsLib from 'pdfjs-dist';
 import { Toast } from './toast.js';
 import { mobilePairModal } from './mobile-pair-modal.js';
@@ -61,7 +66,7 @@ class RecipientSignPage {
       const bytes = new Uint8Array(binStr.length);
       for (let i = 0; i < binStr.length; i++) bytes[i] = binStr.charCodeAt(i);
 
-      this.pdfJsDoc = await pdfjsLib.getDocument({ data: bytes }).promise;
+      this.pdfJsDoc = await pdfjsLib.getDocument({ data: ownedBytes(bytes) }).promise;
       this.totalPages = this.pdfJsDoc.numPages || 1;
 
       this.render();
@@ -107,9 +112,9 @@ class RecipientSignPage {
           </div>
           <h2 style="font-size: 20px; color: var(--text-main, #0f172a); margin: 0 0 8px;">Document Already Signed</h2>
           <p style="font-size: 13px; color: var(--text-muted, #64748b); line-height: 1.5; margin: 0 0 24px;">
-            You have already completed your signature on <strong>${this.sessionData.documentName}</strong>. All responses have been cryptographically sealed.
+            You have already completed your signature on <strong>${escapeHtml(this.sessionData.documentName)}</strong>. All responses have been cryptographically sealed.
           </p>
-          <a href="/api/signatures/request/${this.sessionData.requestId}/download" class="btn btn-primary" style="display: inline-flex; align-items: center; gap: 8px; padding: 12px 24px; text-decoration: none;">
+          <a href="/api/signatures/request/${encodeURIComponent(this.sessionData.requestId)}/download" class="btn btn-primary" style="display: inline-flex; align-items: center; gap: 8px; padding: 12px 24px; text-decoration: none;">
             <svg width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"></path></svg>
             <span>Download Signed Copy</span>
           </a>
@@ -168,8 +173,8 @@ class RecipientSignPage {
             </div>
 
             <div style="display: flex; align-items: center; gap: 12px;">
-              <div class="rec-signer-badge" style="border-left: 3px solid ${recipient.color}; padding: 4px 10px; background: var(--bg-surface); border-radius: 6px; font-size: 12px;">
-                <span>Signer: <strong>${recipient.name}</strong></span>
+              <div class="rec-signer-badge" style="border-left: 3px solid ${safeCssColor(recipient.color)}; padding: 4px 10px; background: var(--bg-surface); border-radius: 6px; font-size: 12px;">
+                <span>Signer: <strong>${escapeHtml(recipient.name)}</strong></span>
               </div>
               <button type="button" id="btn-finish-signing" class="btn btn-sm btn-primary" style="background: linear-gradient(135deg, #30050d 0%, #520815 100%); padding: 10px 20px; font-weight: 600; box-shadow: 0 4px 12px rgba(48,5,13,0.3);">
                 <span>Finish & Sign</span>
@@ -344,9 +349,9 @@ class RecipientSignPage {
             ` : activeTab === 'type' ? `
               <div>
                 <label style="font-size: 12px; font-weight: 600; color: var(--text-muted); display: block; margin-bottom: 6px;">Signer Name</label>
-                <input type="text" id="rec-type-inp" class="input-sm" value="${this.sessionData.recipient.name}" style="width: 100%; font-size: 14px; margin-bottom: 14px;" />
+                <input type="text" id="rec-type-inp" class="input-sm" value="${escapeHtml(this.sessionData.recipient.name)}" style="width: 100%; font-size: 14px; margin-bottom: 14px;" />
                 <div id="rec-type-preview" style="height: 100px; display: flex; align-items: center; justify-content: center; background: #fff; border: 1px solid var(--border-subtle); border-radius: 8px; font-family: 'Caveat', cursive, sans-serif; font-size: 38px; color: #0f172a;">
-                  ${this.sessionData.recipient.name}
+                  ${escapeHtml(this.sessionData.recipient.name)}
                 </div>
               </div>
             ` : `

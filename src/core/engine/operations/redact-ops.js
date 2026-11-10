@@ -16,13 +16,9 @@ import {
   pdfHexToString
 } from '../../pdf-redactor.js';
 
-// Predefined RegEx patterns for common sensitive data
-export const REDACTION_PATTERNS = {
-  ssn: /\b\d{3}[- ]?\d{2}[- ]?\d{4}\b/g,
-  credit_card: /\b(?:\d{4}[ -]?\d{4}[ -]?\d{4}[ -]?\d{4}|\d{4}[ -]?\d{6}[ -]?\d{5})\b/g,
-  email: /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g,
-  phone: /\b(?:\+?1[-. ]?)?\(?([0-9]{3})\)?[-. ]?([0-9]{3})[-. ]?([0-9]{4})\b/g
-};
+// Single source of truth lives next to the locator; re-exported for existing importers.
+export { REDACTION_PATTERNS } from '../redact-locate.js';
+import { REDACTION_PATTERNS } from '../redact-locate.js';
 
 /**
  * Extracts visible string operands from a decompressed PDF content stream,
@@ -49,6 +45,11 @@ export class RedactOps {
    * Returns discovered terms, occurrences, and estimated match count per page.
    */
   static async searchSensitiveData(pdfBytes, options = {}) {
+    // In the browser, locate text with pdf.js so embedded (CID) fonts are searchable too.
+    if (typeof document !== 'undefined' && !options.legacy) {
+      const { scanForSensitiveData } = await import('../redact-visual.js');
+      return scanForSensitiveData(pdfBytes instanceof Uint8Array ? pdfBytes : new Uint8Array(pdfBytes), options);
+    }
     const doc = await PDFDocument.load(pdfBytes, { ignoreEncryption: true });
     const totalPages = doc.getPageCount();
 
@@ -132,6 +133,20 @@ export class RedactOps {
    */
   static async applyRedaction(pdfBytes, options = {}) {
     const rawBytes = pdfBytes instanceof Uint8Array ? pdfBytes : new Uint8Array(pdfBytes);
+
+    // Browser: position-based redaction that works on every PDF (see redact-visual.js).
+    if (typeof document !== 'undefined' && !options.legacy) {
+      const { redactWithPdfJs } = await import('../redact-visual.js');
+      const res = await redactWithPdfJs(rawBytes, options);
+      const out = res.bytes instanceof Uint8Array ? new Uint8Array(res.bytes) : res.bytes;
+      out.bytes = out;
+      out.pdfBytes = out;
+      out.report = res.report;
+      out.lastRedactResult = res.report;
+      out.redactedItemsCount = res.report.redactedItemsCount;
+      out.changed = res.changed;
+      return out;
+    }
     const originalSize = rawBytes.byteLength;
     const doc = await PDFDocument.load(rawBytes, { ignoreEncryption: true });
     const totalPages = doc.getPageCount();

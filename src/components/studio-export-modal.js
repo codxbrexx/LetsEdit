@@ -6,7 +6,9 @@
  * 3. Executive Export / Ready Screen (Download, Save to Device via FS API, Print, Share, and Tool Chaining)
  */
 
+import { escapeHtml } from '../utils/pdfjs-helpers.js';
 import { pdfEngine } from '../core/pdf-engine.js';
+import { PdfExporter } from '../core/engine/exporter.js';
 import { store } from '../core/state-store.js';
 import { pwaManager } from '../core/pwa-manager.js';
 import { Toast } from './toast.js';
@@ -139,6 +141,7 @@ export class StudioExportModal {
       if (titleEl) titleEl.textContent = 'Document Ready';
       this.renderReady();
       Toast.success('Changes applied and PDF compiled successfully!');
+      if (PdfExporter.lastNotice) Toast.info(PdfExporter.lastNotice);
     } catch (err) {
       console.error('[StudioExport] Error compiling PDF:', err);
       this.isProcessing = false;
@@ -245,7 +248,7 @@ export class StudioExportModal {
           </div>
           <div class="doc-meta-info">
             <div class="doc-filename-input-wrap">
-              <input type="text" id="studio-export-filename-input" class="doc-filename-input" value="${this.filename}" spellcheck="false" title="Click to rename before downloading" />
+              <input type="text" id="studio-export-filename-input" class="doc-filename-input" value="${escapeHtml(this.filename)}" spellcheck="false" title="Click to rename before downloading" />
               <svg class="doc-rename-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                 <path d="M12 20h9"></path>
                 <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"></path>
@@ -363,6 +366,7 @@ export class StudioExportModal {
       downloadBtn.onclick = () => {
         if (!this.pdfBlob) return;
         downloadBlob(this.pdfBlob, this.filename);
+        store.markSaved(); // work is on the user's disk now: clears recovery data and the unsaved warning
         Toast.success(`Downloaded ${this.filename}`);
       };
     }
@@ -375,6 +379,7 @@ export class StudioExportModal {
         try {
           const res = await pwaManager.saveLocalPdfWithFsApi(this.pdfBytes, this.filename);
           if (res && res.success) {
+            store.markSaved();
             Toast.success(`Saved ${res.name} to device!`);
           } else if (res && !res.aborted) {
             // Fallback to normal download

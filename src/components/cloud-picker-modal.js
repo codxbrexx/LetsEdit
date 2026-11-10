@@ -1,7 +1,8 @@
 /**
  * Cloud Storage File Picker Modal
  * Reverse-engineered from iLovePDF & SmallPDF cloud ingestion dialogs.
- * Allows users to browse, search, and import PDF documents directly from Google Drive and Dropbox.
+ * Allows users to browse, search, and import { escapeHtml } from '../utils/pdfjs-helpers.js';
+import PDF documents directly from Google Drive and Dropbox.
  */
 
 import { CloudStorageService } from '../core/cloud-storage.js';
@@ -161,7 +162,7 @@ class CloudPickerModal {
                   PDF
                 </div>
                 <div style="overflow: hidden;">
-                  <strong style="display: block; font-size: 13px; color: var(--text-main, #0f172a); text-overflow: ellipsis; overflow: hidden; white-space: nowrap;">${file.name}</strong>
+                  <strong style="display: block; font-size: 13px; color: var(--text-main, #0f172a); text-overflow: ellipsis; overflow: hidden; white-space: nowrap;">${escapeHtml(file.name)}</strong>
                   <span style="font-size: 11.5px; color: var(--text-muted, #64748b);">${formatFileSize(file.size || 0)} • Modified ${dateStr}</span>
                 </div>
               </div>

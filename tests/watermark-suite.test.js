@@ -249,3 +249,19 @@ test('Backend HTTP route POST /api/watermark/apply executes watermark stamping',
   assert.strictEqual(parsed.report.appliedCount, 4);
   assert.strictEqual(parsed.report.totalPages, 4);
 });
+
+test('applyWatermark image mode without an image gives a clear error instead of crashing', async () => {
+  const pdf = await WatermarkOps.createSampleWatermarkPdf();
+  await assert.rejects(
+    () => WatermarkOps.applyWatermark(pdf, { mode: 'image' }),
+    /Choose a PNG or JPG image/
+  );
+});
+
+test('applyWatermark text mode with empty text gives a clear error', async () => {
+  const pdf = await WatermarkOps.createSampleWatermarkPdf();
+  await assert.rejects(
+    () => WatermarkOps.applyWatermark(pdf, { mode: 'text', text: '   ' }),
+    /watermark text/i
+  );
+});

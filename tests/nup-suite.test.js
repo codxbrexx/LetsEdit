@@ -229,3 +229,12 @@ test('POST /api/nup/apply returns 400 when pdfBase64 is missing', async () => {
   assert.strictEqual(parsed.success, false);
   assert(parsed.error.includes('Missing pdfBase64'));
 });
+
+test('applyNup treats orientation "auto" (sent by the options panel) as the layout default', async () => {
+  const src = await PDFDocument.create();
+  for (let i = 0; i < 4; i++) src.addPage([595, 842]);
+  const out = await NupOps.applyNup(await src.save(), { layout: 2, orientation: 'auto' });
+  const doc = await PDFDocument.load(out);
+  const { width, height } = doc.getPage(0).getSize();
+  assert.ok(width > height, `2-up sheet should be landscape, got ${width}x${height}`);
+});

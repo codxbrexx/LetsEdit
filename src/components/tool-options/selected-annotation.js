@@ -9,6 +9,7 @@ import { store } from '../../core/state-store.js';
 import { Toast } from '../toast.js';
 import { uid } from '../../utils/helpers.js';
 import { generateFontOptionsHtml } from '../../core/font-registry.js';
+import { escapeHtml } from '../../utils/pdfjs-helpers.js';
 
 export class SelectedAnnotationInspector {
   static render(panel) {
@@ -24,7 +25,7 @@ export class SelectedAnnotationInspector {
       specificControls = `
         <div class="opt-group">
           <label class="opt-label">Edit Text</label>
-          <textarea class="textarea-sm w-full" id="opt-selected-text" rows="2">${ann.text || ''}</textarea>
+          <textarea class="textarea-sm w-full" id="opt-selected-text" rows="2">${escapeHtml(ann.text || '')}</textarea>
         </div>
         <div class="opt-group">
           <label class="opt-label">Font Family</label>
@@ -69,15 +70,64 @@ export class SelectedAnnotationInspector {
           <input type="range" class="w-full range-sm" id="opt-selected-opacity" min="0.1" max="1" step="0.05" value="${ann.opacity !== undefined ? ann.opacity : 1}" />
         </div>
       `;
-    } else if (type === 'shape') {
+    } else if (type === 'markup') {
+      const opacity = ann.opacity ?? (ann.markupType === 'highlight' ? 0.4 : 1);
       specificControls = `
         <div class="opt-group">
-          <label class="opt-label">Border / Stroke Color</label>
-          <input type="color" class="color-input-badge" id="opt-selected-stroke" value="${ann.stroke || '#000000'}" />
+          <label class="opt-label">Markup Style</label>
+          <div class="segmented-control w-full" id="opt-markup-style">
+            ${['highlight', 'underline', 'strikeout'].map((m) => `<button class="segment-btn ${ann.markupType === m ? 'active' : ''}" data-style="${m}">${m[0].toUpperCase() + m.slice(1)}</button>`).join('')}
+          </div>
+        </div>
+        <div class="opt-group flex items-center justify-between">
+          <label class="opt-label mb-0" for="opt-selected-stroke">Color</label>
+          <input type="color" class="color-input-badge" id="opt-selected-stroke" value="${escapeHtml(ann.color || '#ffe14d')}" />
         </div>
         <div class="opt-group">
-          <label class="opt-label">Fill Color</label>
-          <input type="color" class="color-input-badge" id="opt-selected-fill" value="${ann.fill && ann.fill !== 'transparent' ? ann.fill : '#ffffff'}" />
+          <div class="flex justify-between items-center mb-1">
+            <label class="opt-label mb-0" for="opt-selected-opacity">Opacity</label>
+            <span class="text-xs text-slate-400" id="opt-selected-opacity-val">${Math.round(opacity * 100)}%</span>
+          </div>
+          <input type="range" class="w-full range-sm" id="opt-selected-opacity" min="0.1" max="1" step="0.05" value="${opacity}" />
+        </div>
+        ${ann.text ? `<div class="opt-group"><label class="opt-label">Marked text</label><div class="text-xs text-muted" style="word-break:break-word;">${escapeHtml(ann.text)}</div></div>` : ''}
+      `;
+    } else if (type === 'shape' || type === 'drawing') {
+      const isDrawing = type === 'drawing';
+      const isLine = ann.shapeType === 'line' || ann.shapeType === 'arrow';
+      const strokeColor = (isDrawing ? ann.color : ann.strokeColor) || '#000000';
+      const maxW = isDrawing ? (ann.isHighlighter ? 40 : 24) : 20;
+      const opacityDefault = isDrawing && ann.isHighlighter ? 0.4 : 1;
+      const opacity = ann.opacity ?? opacityDefault;
+      const hasFill = !isDrawing && !isLine && ann.fillColor && ann.fillColor !== 'transparent';
+      specificControls = `
+        <div class="opt-group flex items-center justify-between">
+          <label class="opt-label mb-0" for="opt-selected-stroke">${isDrawing ? 'Color' : (isLine ? 'Line Color' : 'Border Color')}</label>
+          <input type="color" class="color-input-badge" id="opt-selected-stroke" value="${escapeHtml(strokeColor)}" />
+        </div>
+        <div class="opt-group">
+          <div class="flex justify-between items-center mb-1">
+            <label class="opt-label mb-0" for="opt-selected-thickness">${isDrawing && ann.isHighlighter ? 'Highlight Width' : 'Thickness'}</label>
+            <span class="text-xs text-slate-400" id="opt-selected-thickness-val">${ann.strokeWidth || 2}px</span>
+          </div>
+          <input type="range" class="w-full range-sm" id="opt-selected-thickness" min="1" max="${maxW}" step="1" value="${ann.strokeWidth || 2}" />
+        </div>
+        ${(!isDrawing && !isLine) ? `
+        <div class="opt-group">
+          <div class="flex items-center justify-between">
+            <label class="opt-label mb-0">Fill</label>
+            <label class="flex items-center gap-2 text-xs" style="cursor:pointer;">
+              <input type="checkbox" id="opt-selected-nofill" ${hasFill ? '' : 'checked'} /> <span>No fill</span>
+            </label>
+          </div>
+          <input type="color" class="color-input-badge mt-1" id="opt-selected-fill" value="${hasFill ? escapeHtml(ann.fillColor) : '#ffffff'}" ${hasFill ? '' : 'disabled'} />
+        </div>` : ''}
+        <div class="opt-group">
+          <div class="flex justify-between items-center mb-1">
+            <label class="opt-label mb-0" for="opt-selected-opacity">Opacity</label>
+            <span class="text-xs text-slate-400" id="opt-selected-opacity-val">${Math.round(opacity * 100)}%</span>
+          </div>
+          <input type="range" class="w-full range-sm" id="opt-selected-opacity" min="0.1" max="1" step="0.05" value="${opacity}" />
         </div>
       `;
     } else if (type === 'link') {
@@ -125,7 +175,7 @@ export class SelectedAnnotationInspector {
     const textInp = panel.bodyEl.querySelector('#opt-selected-text');
     if (textInp) {
       textInp.oninput = (e) => {
-        store.updateAnnotation(pageNum, ann.id, { text: e.target.value });
+        store.updateAnnotationLive(pageNum, ann.id, { text: e.target.value });
       };
     }
 
@@ -214,14 +264,14 @@ export class SelectedAnnotationInspector {
     const colorInp = panel.bodyEl.querySelector('#opt-selected-color');
     if (colorInp) {
       colorInp.oninput = (e) => {
-        store.updateAnnotation(pageNum, ann.id, { color: e.target.value });
+        store.updateAnnotationLive(pageNum, ann.id, { color: e.target.value });
       };
     }
 
     const highlightInp = panel.bodyEl.querySelector('#opt-selected-highlight');
     if (highlightInp) {
       highlightInp.oninput = (e) => {
-        store.updateAnnotation(pageNum, ann.id, { bgColor: e.target.value });
+        store.updateAnnotationLive(pageNum, ann.id, { bgColor: e.target.value });
       };
     }
 
@@ -231,21 +281,34 @@ export class SelectedAnnotationInspector {
       opacityInp.oninput = (e) => {
         const val = parseFloat(e.target.value);
         if (opacityVal) opacityVal.textContent = `${Math.round(val * 100)}%`;
-        store.updateAnnotation(pageNum, ann.id, { opacity: val });
+        store.updateAnnotationLive(pageNum, ann.id, { opacity: val });
       };
     }
 
+    // Shape / line / arrow / freehand controls (live preview; one undo step per adjustment)
+    const strokeKey = (type === 'drawing' || type === 'markup') ? 'color' : 'strokeColor';
+    panel.bodyEl.querySelectorAll('#opt-markup-style .segment-btn').forEach((b) => {
+      b.onclick = () => store.updateAnnotation(pageNum, ann.id, { markupType: b.dataset.style, opacity: b.dataset.style === 'highlight' ? 0.4 : 1 });
+    });
     const strokeInp = panel.bodyEl.querySelector('#opt-selected-stroke');
-    if (strokeInp) {
-      strokeInp.oninput = (e) => {
-        store.updateAnnotation(pageNum, ann.id, { stroke: e.target.value });
+    if (strokeInp) strokeInp.oninput = (e) => store.updateAnnotationLive(pageNum, ann.id, { [strokeKey]: e.target.value });
+
+    const thickInp = panel.bodyEl.querySelector('#opt-selected-thickness');
+    if (thickInp) {
+      thickInp.oninput = (e) => {
+        const val = parseInt(e.target.value, 10);
+        panel.bodyEl.querySelector('#opt-selected-thickness-val').textContent = `${val}px`;
+        store.updateAnnotationLive(pageNum, ann.id, { strokeWidth: val });
       };
     }
 
     const fillInp = panel.bodyEl.querySelector('#opt-selected-fill');
-    if (fillInp) {
-      fillInp.oninput = (e) => {
-        store.updateAnnotation(pageNum, ann.id, { fill: e.target.value });
+    const noFillChk = panel.bodyEl.querySelector('#opt-selected-nofill');
+    if (fillInp) fillInp.oninput = (e) => store.updateAnnotationLive(pageNum, ann.id, { fillColor: e.target.value });
+    if (noFillChk && fillInp) {
+      noFillChk.onchange = (e) => {
+        fillInp.disabled = e.target.checked;
+        store.updateAnnotation(pageNum, ann.id, { fillColor: e.target.checked ? 'transparent' : fillInp.value });
       };
     }
 

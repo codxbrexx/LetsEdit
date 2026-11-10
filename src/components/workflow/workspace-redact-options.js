@@ -4,6 +4,7 @@
  * custom keywords, blackout vs whiteout masks, overlay text, and live discovery scanning.
  */
 
+import { splitKeywordList } from '../../core/engine/redact-locate.js';
 import { PageOperations } from '../../core/engine/page-ops.js';
 
 export function renderRedactOptionsHtml(instance) {
@@ -185,7 +186,7 @@ export function bindRedactEvents(manager) {
       scanBtn.disabled = true;
       scanBtn.textContent = 'Scanning Content...';
       try {
-        const kwList = (manager.redactKeywords || '').split(/[,;\n]+/).map(k => k.trim()).filter(Boolean);
+        const kwList = splitKeywordList(manager.redactKeywords || '');
         const scanRes = await PageOperations.searchSensitiveData(primary.bytes, {
           keywords: kwList,
           patterns: manager.redactPatterns || ['ssn', 'credit_card']

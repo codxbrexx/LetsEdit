@@ -5,6 +5,7 @@
  */
 
 import { store } from '../state-store.js';
+import { toPagePoints } from './vector-renderer.js';
 
 export class EraserHandler {
   static eraseAtPosition(pageNum, pos, wrap) {
@@ -17,7 +18,7 @@ export class EraserHandler {
     for (const ann of annotations) {
       if (ann.type === 'drawing') {
         if (!ann.points) continue;
-        for (const pt of ann.points) {
+        for (const pt of toPagePoints(ann)) {
           const dx = (pt.x - pos.normX) * wrap.clientWidth;
           const dy = (pt.y - pos.normY) * wrap.clientHeight;
           if (dx * dx + dy * dy <= eraseRadius * eraseRadius) {
@@ -25,7 +26,7 @@ export class EraserHandler {
             break;
           }
         }
-      } else if (['shape', 'whiteout', 'image', 'text', 'signature'].includes(ann.type)) {
+      } else if (['shape', 'whiteout', 'image', 'text', 'signature', 'markup'].includes(ann.type)) {
         const annLeft = ann.x * wrap.clientWidth;
         const annTop = ann.y * wrap.clientHeight;
         const annRight = annLeft + (ann.width * wrap.clientWidth);

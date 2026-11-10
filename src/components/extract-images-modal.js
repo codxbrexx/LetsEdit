@@ -4,6 +4,7 @@
  * with live preview cards, individual download, and 1-click JSZip bulk archive export.
  */
 
+import { escapeHtml } from '../utils/pdfjs-helpers.js';
 import { pdfEngine } from '../core/pdf-engine.js';
 import { store } from '../core/state-store.js';
 import { Toast } from './toast.js';
@@ -208,12 +209,12 @@ export class ExtractImagesModal {
 
       card.innerHTML = `
         <div style="width:100%; height:130px; background:#f8fafc; display:flex; align-items:center; justify-content:center; overflow:hidden; border-bottom:1px solid var(--border-subtle);">
-          <img src="${img.dataUrl}" alt="${img.name}" style="max-width:100%; max-height:100%; object-fit:contain;" />
+          <img src="${img.dataUrl}" alt="${escapeHtml(img.name)}" style="max-width:100%; max-height:100%; object-fit:contain;" />
         </div>
         <div style="padding:10px 12px; display:flex; flex-direction:column; gap:6px; flex:1;">
           <div style="display:flex; justify-content:space-between; align-items:center;">
             <span style="font-size:12px; font-weight:600; color:var(--text-main); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:120px;" title="${img.name}">
-              ${img.name}
+              ${escapeHtml(img.name)}
             </span>
             <span style="font-size:10px; font-weight:700; text-transform:uppercase; background:var(--primary-light); color:var(--primary); padding:2px 6px; border-radius:4px;">
               ${img.extension}

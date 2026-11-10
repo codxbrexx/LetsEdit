@@ -5,6 +5,9 @@
  */
 
 import { store } from '../state-store.js';
+import { escapeHtml } from '../../utils/pdfjs-helpers.js';
+import { svgEl, paintVector } from './vector-renderer.js';
+import { openLinkPopover } from '../../components/link-popover.js';
 import { Toast } from '../../components/toast.js';
 import { FloatingBubbleBar } from './bubble-toolbar.js';
 import { ResizeGizmo } from './resize-gizmo.js';
@@ -46,64 +49,33 @@ export class AnnotationRenderer {
       const ph = ann.height * h;
 
       if (ann.type === 'whiteout') {
-        // Redaction whiteout box
-        ctx.fillStyle = '#ffffff';
+        // Redaction box: white cover or solid black, matching what the export will produce
+        ctx.fillStyle = ann.isBlackout ? '#000000' : '#ffffff';
         ctx.fillRect(px, py, pw, ph);
 
         // Visual subtle dashed border when hovered or in editor
-        ctx.strokeStyle = '#e2e8f0';
+        ctx.strokeStyle = ann.isBlackout ? '#334155' : '#e2e8f0';
         ctx.lineWidth = 1;
         ctx.setLineDash([4, 2]);
         ctx.strokeRect(px, py, pw, ph);
         ctx.setLineDash([]);
-      } else if (ann.type === 'drawing') {
-        if (ann.points && ann.points.length > 1) {
-          ctx.save();
-          ctx.strokeStyle = ann.color || '#ff0000';
-          ctx.lineWidth = (ann.strokeWidth || 3) * (w / 600);
-          ctx.lineCap = 'round';
-          ctx.lineJoin = 'round';
-          if (ann.isHighlighter) {
-            ctx.globalAlpha = 0.4;
-          }
-          ctx.beginPath();
-          ctx.moveTo(ann.points[0].x * w, ann.points[0].y * h);
-          for (let i = 1; i < ann.points.length; i++) {
-            ctx.lineTo(ann.points[i].x * w, ann.points[i].y * h);
-          }
-          ctx.stroke();
-          ctx.restore();
-        }
-      } else if (ann.type === 'shape') {
-        ctx.save();
-        ctx.strokeStyle = ann.strokeColor || '#000000';
-        ctx.lineWidth = ann.strokeWidth || 2;
-        if (ann.fillColor && ann.fillColor !== 'transparent') {
-          ctx.fillStyle = ann.fillColor;
-        }
-
-        if (ann.shapeType === 'rectangle') {
-          if (ann.fillColor && ann.fillColor !== 'transparent') ctx.fillRect(px, py, pw, ph);
-          ctx.strokeRect(px, py, pw, ph);
-        } else if (ann.shapeType === 'ellipse') {
-          ctx.beginPath();
-          ctx.ellipse(px + pw / 2, py + ph / 2, pw / 2, ph / 2, 0, 0, Math.PI * 2);
-          if (ann.fillColor && ann.fillColor !== 'transparent') ctx.fill();
-          ctx.stroke();
-        } else if (ann.shapeType === 'line') {
-          ctx.beginPath();
-          ctx.moveTo(px, py);
-          ctx.lineTo(px + pw, py + ph);
-          ctx.stroke();
-        } else if (ann.shapeType === 'arrow') {
-          this.drawArrow(ctx, px, py, px + pw, py + ph, ann.strokeWidth || 2);
-        }
-        ctx.restore();
       }
 
       // Interactive DOM elements (Text, Images, Signatures, Form Controls, Links, Notes)
-      if (['text', 'image', 'signature', 'form', 'whiteout', 'link', 'note'].includes(ann.type)) {
+      if (['text', 'image', 'signature', 'form', 'whiteout', 'link', 'note', 'shape', 'drawing', 'markup'].includes(ann.type)) {
         this.renderDomElement(manager, pageNum, ann, px, py, pw, ph, domLayer);
+      }
+    }
+
+    // The DOM was rebuilt: keep the current selection alive on the new element
+    if (manager.selectedAnnotation && manager.selectedAnnotation.pageNum === pageNum) {
+      const sel = manager.selectedAnnotation;
+      const fresh = annotations.find((a) => a.id === sel.ann.id);
+      const freshEl = domLayer.querySelector(`#annot-${CSS.escape(sel.ann.id)}`);
+      if (fresh && freshEl) {
+        sel.ann = fresh;
+        sel.el = freshEl;
+        freshEl.classList.add('selected');
       }
     }
 
@@ -182,7 +154,9 @@ export class AnnotationRenderer {
         el.classList.add('annot-text-underlay');
       }
       el.textContent = ann.text;
-      el.style.fontSize = `${ann.fontSize || 16}px`;
+      // fontSize is stored in PDF points; draw it at the current zoom so screen == export
+      el.style.fontSize = `${(ann.fontSize || 16) * (store.getState().scale || 1)}px`;
+      el.style.lineHeight = '1.2';
       el.style.fontFamily = getCssFontFamily(ann.fontId || ann.fontFamily);
       el.style.color = ann.color || '#000000';
       if (ann.bold) el.style.fontWeight = 'bold';
@@ -209,13 +183,37 @@ export class AnnotationRenderer {
         e.stopPropagation();
         manager.makeExistingAnnotationEditable(pageNum, ann, el);
       });
+    } else if (ann.type === 'shape' || ann.type === 'drawing' || ann.type === 'markup') {
+      el.classList.add('annot-vector');
+      const svg = svgEl('svg', { class: 'vector-svg', preserveAspectRatio: 'none' });
+      svg.style.cssText = 'position:absolute;left:0;top:0;width:100%;height:100%;overflow:visible;pointer-events:none;';
+      el.appendChild(svg);
+      // Repaint at the element's current size: used on first render and live while resizing
+      el._redrawVector = (wPx = el.offsetWidth, hPx = el.offsetHeight) => {
+        const wrapW = container.parentElement ? container.parentElement.clientWidth : pw;
+        paintVector(svg, ann, wPx, hPx, store.getState().scale || 1, wrapW);
+      };
+      el._redrawVector(pw, ph);
     } else if (ann.type === 'link') {
       el.classList.add('annot-link-hotspot');
       const badge = document.createElement('div');
       badge.className = 'annot-link-badge';
       const label = ann.targetType === 'page' ? `Page ${ann.pageTarget || 1}` : (ann.url || 'Link');
-      badge.innerHTML = `<svg width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"></path><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"></path></svg> <span class="link-label">${label}</span>`;
+      badge.innerHTML = `<svg width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"></path><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"></path></svg> <span class="link-label">${escapeHtml(label)}</span>`;
       el.appendChild(badge);
+
+      // Double-click the hotspot to change where it points, or to remove it
+      el.addEventListener('dblclick', (e) => {
+        e.stopPropagation();
+        const st = store.getState();
+        openLinkPopover({
+          rect: el.getBoundingClientRect(),
+          initial: ann,
+          pageCount: st.pageOrder.filter(p => !st.deletedPages.has(p)).length,
+          onSubmit: (link) => store.updateAnnotation(pageNum, ann.id, link),
+          onDelete: () => store.removeAnnotation(pageNum, ann.id)
+        });
+      });
 
       badge.onclick = (e) => {
         e.stopPropagation();
@@ -267,7 +265,7 @@ export class AnnotationRenderer {
         inp.className = 'form-field-input';
         inp.value = ann.value || '';
         inp.placeholder = ann.placeholder || 'Type here...';
-        inp.oninput = (e) => store.updateAnnotation(pageNum, ann.id, { value: e.target.value });
+        inp.oninput = (e) => store.updateAnnotationInline(pageNum, ann.id, { value: e.target.value });
         el.appendChild(inp);
       }
     } else if (ann.type === 'note') {
@@ -288,8 +286,8 @@ export class AnnotationRenderer {
       cardHeader.style.borderLeftColor = noteColor;
       cardHeader.innerHTML = `
         <div class="note-author-info">
-          <span class="note-author-name">${ann.author || 'User'}</span>
-          <span class="note-timestamp">${ann.date || ''}</span>
+          <span class="note-author-name">${escapeHtml(ann.author || 'User')}</span>
+          <span class="note-timestamp">${escapeHtml(ann.date || '')}</span>
         </div>
         <div class="note-header-actions">
           <button class="note-card-close-btn" title="Minimize">&minus;</button>
@@ -310,7 +308,7 @@ export class AnnotationRenderer {
       textarea.placeholder = 'Write a comment...';
       textarea.oninput = (e) => {
         ann.text = e.target.value;
-        store.updateAnnotation(pageNum, ann.id, { text: e.target.value });
+        store.updateAnnotationInline(pageNum, ann.id, { text: e.target.value });
       };
 
       const palette = document.createElement('div');
@@ -366,7 +364,7 @@ export class AnnotationRenderer {
       manager.selectAnnotation(pageNum, ann, el);
     });
 
-    if (ann.type !== 'note') {
+    if (ann.type !== 'note' && ann.type !== 'markup') { // markup follows its text: select / move / delete only
       ResizeGizmo.attachResizeHandles(el, pageNum, ann, manager.pageElements, (p, a, e) => manager.selectAnnotation(p, a, e));
     }
     ResizeGizmo.makeDraggable(el, pageNum, ann, manager.pageElements, (p, a, e) => manager.selectAnnotation(p, a, e));

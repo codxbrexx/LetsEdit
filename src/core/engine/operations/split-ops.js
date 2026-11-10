@@ -6,6 +6,7 @@
 
 import { PDFDocument, PDFName, PDFArray } from 'pdf-lib';
 import { decompressStreamBytes, pdfHexToString } from '../../pdf-redactor.js';
+import { parsePageGroups, parsePageRange } from '../../../utils/page-range.js';
 
 export class SplitOps {
   /**
@@ -54,41 +55,39 @@ export class SplitOps {
       return results;
     }
 
-    const groups = rangeExpression.split(',').map(s => s.trim()).filter(Boolean);
+    // One output file per comma separated group ("1-3, 5, 8-" -> three files). Bad input throws a readable error.
+    const groups = parsePageGroups(rangeExpression, totalPages);
     const results = [];
-
-    for (let gIdx = 0; gIdx < groups.length; gIdx++) {
-      const g = groups[gIdx];
-      let pageIndices = [];
-      if (g.includes('-')) {
-        const [startStr, endStr] = g.split('-').map(s => s.trim());
-        const start = Math.max(1, parseInt(startStr, 10));
-        const end = Math.min(totalPages, parseInt(endStr, 10));
-        for (let p = start; p <= end; p++) {
-          pageIndices.push(p - 1);
-        }
-      } else {
-        const p = parseInt(g, 10);
-        if (p >= 1 && p <= totalPages) {
-          pageIndices.push(p - 1);
-        }
-      }
-
-      if (pageIndices.length > 0) {
-        const subDoc = await PDFDocument.create();
-        const pages = await subDoc.copyPages(sourceDoc, pageIndices);
-        pages.forEach(pg => subDoc.addPage(pg));
-        const bytes = await subDoc.save();
-        results.push({
-          name: `split_range_${g.replace(/\s+/g, '')}.pdf`,
-          bytes,
-          pageCount: pageIndices.length,
-          pages: g
-        });
-      }
+    for (const g of groups) {
+      const subDoc = await PDFDocument.create();
+      const pages = await subDoc.copyPages(sourceDoc, g.pages);
+      pages.forEach(pg => subDoc.addPage(pg));
+      const bytes = await subDoc.save();
+      results.push({
+        name: `split_range_${g.label}.pdf`,
+        bytes,
+        pageCount: g.pages.length,
+        pages: g.label
+      });
     }
 
     return results;
+  }
+
+  /**
+   * Extracts the chosen pages into ONE new document (document order, duplicates removed).
+   * "2-4, 9, last" -> a single PDF holding pages 2,3,4,9 and the last page.
+   */
+  static async extractPages(rawBytes, rangeExpression) {
+    if (!rawBytes) throw new Error('No PDF loaded to extract from');
+    const sourceDoc = await PDFDocument.load(rawBytes, { ignoreEncryption: true, updateMetadata: false });
+    const indices = parsePageRange(rangeExpression, sourceDoc.getPageCount());
+    const out = await PDFDocument.create();
+    const copied = await out.copyPages(sourceDoc, indices);
+    copied.forEach(pg => out.addPage(pg));
+    const title = sourceDoc.getTitle();
+    if (title) out.setTitle(title);
+    return { bytes: await out.save(), pageCount: indices.length, pages: indices.map(i => i + 1) };
   }
 
   /**

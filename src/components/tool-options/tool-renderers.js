@@ -4,6 +4,7 @@
  * Whiteout, Signatures, Stamps, Form Fields, Links, and Search/Replace.
  */
 
+import { openLinkPopover } from '../link-popover.js';
 import { store } from '../../core/state-store.js';
 import { Toast } from '../toast.js';
 import { uid } from '../../utils/helpers.js';
@@ -134,37 +135,60 @@ export class ToolRenderers {
         ToolRenderers.bindDrawOptions(panel);
         break;
 
-      case 'highlight':
+      case 'highlight': {
         panel.setHeading('Highlighter', `<svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M14 2l4 4L7 17H3v-4L14 2z"></path><path d="M3 22h18"></path></svg>`);
+        const mode = state.activeHighlightMode || 'smart';
+        const style = state.activeMarkupStyle || 'highlight';
+        const colors = state.activeMarkupColors || {};
+        const curColor = mode === 'smart' ? (colors[style] || '#ffe14d') : (state.activeHighlightColor || '#ffe14d');
+        const swatches = [
+          { c: '#ffe14d', name: 'Yellow' }, { c: '#4ade80', name: 'Green' }, { c: '#22d3ee', name: 'Cyan' },
+          { c: '#f472b6', name: 'Pink' }, { c: '#fb923c', name: 'Orange' }, { c: '#dc2626', name: 'Red' }, { c: '#2563eb', name: 'Blue' }
+        ];
         panel.bodyEl.innerHTML = `
           <div class="opt-group">
-            <label class="opt-label">Highlighter Color</label>
+            <label class="opt-label">Mode</label>
+            <div class="segmented-control w-full" id="hl-mode">
+              <button class="segment-btn ${mode === 'smart' ? 'active' : ''}" data-mode="smart" title="Drag across text: the words under the drag are marked">Smart text</button>
+              <button class="segment-btn ${mode === 'freehand' ? 'active' : ''}" data-mode="freehand" title="Paint a free-form highlighter stroke">Freehand</button>
+            </div>
+          </div>
+          ${mode === 'smart' ? `
+          <div class="opt-group">
+            <label class="opt-label">Style</label>
+            <div class="segmented-control w-full" id="hl-style">
+              <button class="segment-btn ${style === 'highlight' ? 'active' : ''}" data-style="highlight">Highlight</button>
+              <button class="segment-btn ${style === 'underline' ? 'active' : ''}" data-style="underline">Underline</button>
+              <button class="segment-btn ${style === 'strikeout' ? 'active' : ''}" data-style="strikeout">Strikeout</button>
+            </div>
+          </div>` : ''}
+
+          <div class="opt-group">
+            <label class="opt-label">Color</label>
             <div class="color-palette-grid">
-              ${[
-                { c: '#fef08a', name: 'Yellow' },
-                { c: '#bbf7d0', name: 'Green' },
-                { c: '#a5f3fc', name: 'Cyan' },
-                { c: '#fbcfe8', name: 'Pink' },
-                { c: '#fed7aa', name: 'Orange' }
-              ].map(item => `
-                <button class="color-swatch-btn ${state.activeColor === item.c ? 'active' : ''}" style="background-color:${item.c}; border:1px solid #cbd5e1;" data-color="${item.c}" title="${item.name}"></button>
+              ${swatches.map(item => `
+                <button class="color-swatch-btn ${curColor.toLowerCase() === item.c ? 'active' : ''}" style="background-color:${item.c}; border:1px solid #cbd5e1;" data-color="${item.c}" title="${item.name}" aria-label="${item.name}"></button>
               `).join('')}
             </div>
           </div>
 
+          ${mode === 'freehand' ? `
           <div class="opt-group">
-            <label class="opt-label">Highlight Width (${state.activeStrokeWidth || 16}px)</label>
-            <input type="range" id="opt-hl-width" min="8" max="28" step="2" value="${state.activeStrokeWidth || 16}" class="range-slider w-full" />
-          </div>
+            <label class="opt-label">Highlight Width (<span id="opt-hl-width-val">${state.activeHighlightWidth || 16}</span>px)</label>
+            <input type="range" id="opt-hl-width" min="8" max="28" step="2" value="${state.activeHighlightWidth || 16}" class="range-slider w-full" />
+          </div>` : ''}
 
           <div class="opt-group">
             <div class="info-callout text-xs text-muted">
-              ✨ Translucent highlighter strokes allow underlying document text to remain crisp and readable.
+              ${mode === 'smart'
+                ? '✨ Drag across text to mark exactly the words you cover. It is saved as a real PDF annotation that Acrobat and other viewers can edit. Drag over empty space to draw freehand.'
+                : '✨ Translucent highlighter strokes allow underlying document text to remain crisp and readable.'}
             </div>
           </div>
         `;
         ToolRenderers.bindHighlightOptions(panel);
         break;
+      }
 
       case 'eraser':
         panel.setHeading('Continuous Eraser', `<svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M18 13l-7-7L3 14l7 7 8-8z"></path><line x1="14" y1="22" x2="22" y2="22"></line></svg>`);
@@ -189,11 +213,11 @@ export class ToolRenderers {
             <label class="opt-label">Redaction Type</label>
             <div class="flex flex-col gap-2">
               <label class="radio-label">
-                <input type="radio" name="whiteout-mode" value="white" checked />
+                <input type="radio" name="whiteout-mode" value="white" ${state.activeRedactMode !== 'black' ? 'checked' : ''} />
                 <span>Whiteout Box (Visual clean cover)</span>
               </label>
               <label class="radio-label">
-                <input type="radio" name="whiteout-mode" value="black" />
+                <input type="radio" name="whiteout-mode" value="black" ${state.activeRedactMode === 'black' ? 'checked' : ''} />
                 <span>Black Redaction (Permanent purge)</span>
               </label>
             </div>
@@ -209,7 +233,7 @@ export class ToolRenderers {
         const radios = panel.bodyEl.querySelectorAll('input[name="whiteout-mode"]');
         radios.forEach(r => {
           r.onchange = () => {
-            store.getState().activeColor = r.value === 'black' ? '#000000' : '#ffffff';
+            store.getState().activeRedactMode = r.value === 'black' ? 'black' : 'white';
           };
         });
         break;
@@ -376,69 +400,63 @@ export class ToolRenderers {
             <p class="text-xs text-muted">Links will be permanently embedded into vector PDF format compliant with ISO 32000-1 and clickable in Acrobat, Chrome, and Apple Preview.</p>
           </div>
         `;
+        // Quick actions place a hotspot on the page the user is looking at, then ask where it goes.
+        const placeQuickLink = (button, mode) => {
+          const st = store.getState();
+          let pageNum = st.currentPage || 1;
+          if (st.deletedPages.has(pageNum)) pageNum = st.pageOrder.find(p => !st.deletedPages.has(p)) || 1;
+          const pageCount = st.pageOrder.filter(p => !st.deletedPages.has(p)).length;
+          openLinkPopover({
+            rect: button.getBoundingClientRect(),
+            initial: { targetType: mode },
+            pageCount,
+            onSubmit: (link) => {
+              store.addAnnotation(pageNum, {
+                id: uid('link'),
+                type: 'link',
+                ...link,
+                x: 0.3,
+                y: 0.3,
+                width: mode === 'page' ? 0.25 : 0.35,
+                height: 0.05
+              });
+              Toast.success('Link placed - drag it over the text you want to link.');
+            }
+          });
+        };
         const addUrlBtn = panel.bodyEl.querySelector('#btn-opt-add-url-link');
-        if (addUrlBtn) {
-          addUrlBtn.onclick = () => {
-            const url = prompt('Enter Website URL:', 'https://example.com');
-            if (url) {
-              store.addAnnotation(1, {
-                id: uid('link'),
-                type: 'link',
-                targetType: 'url',
-                url: url.startsWith('http') ? url : 'https://' + url,
-                x: 0.3,
-                y: 0.3,
-                width: 0.35,
-                height: 0.05
-              });
-              Toast.success('Link hotspot placed! Drag to position over text.');
-            }
-          };
-        }
+        if (addUrlBtn) addUrlBtn.onclick = () => placeQuickLink(addUrlBtn, 'url');
         const addPageBtn = panel.bodyEl.querySelector('#btn-opt-add-page-link');
-        if (addPageBtn) {
-          addPageBtn.onclick = () => {
-            const pageStr = prompt('Enter Target Page Number (e.g. 2):', '2');
-            if (pageStr && !isNaN(parseInt(pageStr, 10))) {
-              const pageNum = parseInt(pageStr, 10);
-              store.addAnnotation(1, {
-                id: uid('link'),
-                type: 'link',
-                targetType: 'page',
-                pageTarget: pageNum,
-                x: 0.3,
-                y: 0.3,
-                width: 0.25,
-                height: 0.05
-              });
-              Toast.success(`Page jump to Page ${pageNum} placed!`);
-            }
-          };
-        }
+        if (addPageBtn) addPageBtn.onclick = () => placeQuickLink(addPageBtn, 'page');
         break;
 
       case 'replace':
         panel.setHeading('Find & Replace', `<svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>`);
         panel.bodyEl.innerHTML = `
           <div class="opt-group">
-            <label class="opt-label">Find Query</label>
-            <input type="text" id="opt-find-q" class="input-sm w-full" placeholder="Search document..." />
+            <label class="opt-label" for="opt-find-q">Find</label>
+            <input type="search" id="opt-find-q" class="input-sm w-full" placeholder="Search the whole document..." autocomplete="off" />
           </div>
           <div class="opt-group">
-            <label class="opt-label">Replace With</label>
-            <input type="text" id="opt-replace-q" class="input-sm w-full" placeholder="Replacement text..." />
+            <label class="opt-label" for="opt-replace-q">Replace with</label>
+            <input type="text" id="opt-replace-q" class="input-sm w-full" placeholder="Replacement text..." autocomplete="off" />
+          </div>
+          <div class="opt-group">
+            <label class="flex items-center gap-2 text-xs" style="cursor:pointer;">
+              <input type="checkbox" id="opt-find-case" /> <span>Match case</span>
+            </label>
           </div>
           <div class="opt-group">
             <div class="flex items-center justify-between mb-2">
-              <span id="opt-search-count" class="text-xs font-semibold text-muted">0 matches</span>
+              <span id="opt-search-count" class="text-xs font-semibold text-muted" aria-live="polite">Type to search</span>
               <div class="flex items-center gap-1">
-                <button class="btn btn-sm btn-outline" id="opt-find-prev">◀</button>
-                <button class="btn btn-sm btn-outline" id="opt-find-next">▶</button>
+                <button class="btn btn-sm btn-outline" id="opt-find-prev" title="Previous match (Shift+Enter)" aria-label="Previous match">◀</button>
+                <button class="btn btn-sm btn-outline" id="opt-find-next" title="Next match (Enter)" aria-label="Next match">▶</button>
               </div>
             </div>
             <div class="flex gap-2">
-              <button class="btn btn-sm btn-outline flex-1" id="opt-btn-replace-one">Replace</button>
-              <button class="btn btn-sm btn-primary flex-1" id="opt-btn-replace-all">Replace All</button>
+              <button class="btn btn-sm btn-outline flex-1" id="opt-btn-replace-one" disabled>Replace</button>
+              <button class="btn btn-sm btn-primary flex-1" id="opt-btn-replace-all" disabled>Replace All</button>
             </div>
           </div>
         `;
@@ -616,58 +634,103 @@ export class ToolRenderers {
   }
 
   static bindHighlightOptions(panel) {
+    const rerender = () => panel.render();
+    panel.bodyEl.querySelectorAll('#hl-mode .segment-btn').forEach((b) => {
+      b.onclick = () => { store.getState().activeHighlightMode = b.dataset.mode; rerender(); };
+    });
+    panel.bodyEl.querySelectorAll('#hl-style .segment-btn').forEach((b) => {
+      b.onclick = () => { store.getState().activeMarkupStyle = b.dataset.style; rerender(); };
+    });
+
     const swatches = panel.bodyEl.querySelectorAll('.color-swatch-btn');
-    swatches.forEach(s => {
-      s.onclick = () => {
+    swatches.forEach(sw => {
+      sw.onclick = () => {
         swatches.forEach(b => b.classList.remove('active'));
-        s.classList.add('active');
-        store.getState().activeColor = s.dataset.color;
+        sw.classList.add('active');
+        const st = store.getState();
+        if ((st.activeHighlightMode || 'smart') === 'smart') {
+          st.activeMarkupColors = { ...(st.activeMarkupColors || {}), [st.activeMarkupStyle || 'highlight']: sw.dataset.color };
+        } else {
+          st.activeHighlightColor = sw.dataset.color;
+        }
+        const inp = document.getElementById('prop-color');
+        if (inp) inp.value = sw.dataset.color;
       };
     });
 
     const widthSlider = panel.bodyEl.querySelector('#opt-hl-width');
     if (widthSlider) {
       widthSlider.oninput = (e) => {
-        store.getState().activeStrokeWidth = parseInt(e.target.value, 10);
+        const val = parseInt(e.target.value, 10);
+        store.getState().activeHighlightWidth = val;
+        const label = panel.bodyEl.querySelector('#opt-hl-width-val');
+        if (label) label.textContent = String(val);
       };
     }
   }
 
   static bindReplaceOptions(panel) {
-    const findInp = panel.bodyEl.querySelector('#opt-find-q');
-    const replaceInp = panel.bodyEl.querySelector('#opt-replace-q');
-    const countBadge = panel.bodyEl.querySelector('#opt-search-count');
-    const prevBtn = panel.bodyEl.querySelector('#opt-find-prev');
-    const nextBtn = panel.bodyEl.querySelector('#opt-find-next');
-    const repAllBtn = panel.bodyEl.querySelector('#opt-btn-replace-all');
+    const $ = (sel) => panel.bodyEl.querySelector(sel);
+    const findInp = $('#opt-find-q');
+    const replaceInp = $('#opt-replace-q');
+    const caseChk = $('#opt-find-case');
+    const countBadge = $('#opt-search-count');
+    const prevBtn = $('#opt-find-prev');
+    const nextBtn = $('#opt-find-next');
+    const repOneBtn = $('#opt-btn-replace-one');
+    const repAllBtn = $('#opt-btn-replace-all');
 
-    const updateSearch = () => {
-      const q = findInp.value;
-      searchReplace.search(q);
-      const count = searchReplace.matches.length;
-      countBadge.textContent = count > 0 ? `${searchReplace.currentIndex + 1} of ${count}` : '0 matches';
+    let searchToken = 0; // discards results of superseded searches
+    let timer = null;
+
+    const render = () => {
+      const total = searchReplace.matches.length;
+      const cur = searchReplace.currentMatchIndex;
+      if (!findInp.value.trim()) countBadge.textContent = 'Type to search';
+      else countBadge.textContent = total > 0 ? `${cur + 1} of ${total}` : 'No matches';
+      repOneBtn.disabled = total === 0;
+      repAllBtn.disabled = total === 0;
+      prevBtn.disabled = nextBtn.disabled = total < 2;
     };
 
-    if (findInp) findInp.oninput = updateSearch;
-    if (prevBtn) {
-      prevBtn.onclick = () => {
-        searchReplace.prevMatch();
-        updateSearch();
-      };
-    }
-    if (nextBtn) {
-      nextBtn.onclick = () => {
-        searchReplace.nextMatch();
-        updateSearch();
-      };
-    }
-    if (repAllBtn && replaceInp) {
-      repAllBtn.onclick = () => {
-        const count = searchReplace.replaceAll(replaceInp.value);
-        Toast.success(`Replaced ${count} occurrences!`);
-        updateSearch();
-      };
-    }
+    const runSearch = async () => {
+      const token = ++searchToken;
+      const q = findInp.value;
+      countBadge.textContent = q.trim() ? 'Searching…' : 'Type to search';
+      await searchReplace.search(q, { matchCase: caseChk.checked });
+      if (token !== searchToken) return; // a newer search is in flight
+      render();
+    };
+
+    const schedule = () => { clearTimeout(timer); timer = setTimeout(runSearch, 220); };
+
+    findInp.addEventListener('input', schedule);
+    caseChk.addEventListener('change', runSearch);
+    findInp.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        clearTimeout(timer);
+        if (searchReplace.matches.length === 0) { runSearch(); return; }
+        (e.shiftKey ? searchReplace.prevMatch() : searchReplace.nextMatch());
+        render();
+      }
+    });
+    prevBtn.onclick = () => { searchReplace.prevMatch(); render(); };
+    nextBtn.onclick = () => { searchReplace.nextMatch(); render(); };
+
+    repOneBtn.onclick = () => {
+      searchReplace.replaceCurrent(replaceInp.value);
+      render();
+    };
+    repAllBtn.onclick = () => {
+      const count = searchReplace.replaceAll(findInp.value, replaceInp.value);
+      if (count > 0) Toast.success(`Replaced ${count} occurrence${count === 1 ? '' : 's'}`);
+      render();
+    };
+
+    render();
+    // Re-open with a previous query (panel is re-rendered when switching tools).
+    setTimeout(() => findInp.focus(), 30);
   }
 
   static insertStampAnnotation(text, color) {

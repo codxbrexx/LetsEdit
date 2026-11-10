@@ -1,10 +1,8 @@
 /**
- * Pure JavaScript ISO 32000-1 Standard PDF Encryption & Key Derivation
- * Computes Algorithm 2, 3, and 4 security parameters (/O, /U, /P, /Length 128)
- * for native PDF password protection without any external binaries or dependencies.
+ * Low-level legacy primitives (MD5, RC4, password padding) used by pdf-security.js to open
+ * RC4/AES-128 protected files. Use pdf-security.js for encrypting/decrypting documents.
  */
 
-import { PDFName, PDFNumber, PDFHexString } from 'pdf-lib';
 
 // 32-byte standard PDF padding string defined in ISO 32000-1 Table 20
 export const PDF_PADDING = new Uint8Array([
@@ -186,21 +184,4 @@ export function computePdfStandardSecurity(userPassword, ownerPassword = null, p
     P_num: pInt,
     encKey
   };
-}
-
-export function applyPdfEncryption(doc, userPassword, ownerPassword = null, permissionsConfig = null) {
-  const { O_hex, U_hex, P_num } = computePdfStandardSecurity(userPassword, ownerPassword, permissionsConfig);
-
-  const encryptDict = doc.context.obj({
-    Filter: PDFName.of('Standard'),
-    V: PDFNumber.of(2),
-    R: PDFNumber.of(3),
-    O: PDFHexString.of(O_hex),
-    U: PDFHexString.of(U_hex),
-    P: PDFNumber.of(P_num),
-    Length: PDFNumber.of(128)
-  });
-
-  const encryptRef = doc.context.register(encryptDict);
-  doc.context.trailerInfo.Encrypt = encryptRef;
 }

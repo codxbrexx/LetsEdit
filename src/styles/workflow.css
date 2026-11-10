@@ -271,6 +271,7 @@
 
 .file-card-delete {
   position: absolute;
+  z-index: 3; /* the rotated thumbnail below creates its own stacking context and would otherwise cover this button */
   top: 8px;
   right: 8px;
   width: 22px;

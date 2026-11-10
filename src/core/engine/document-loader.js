@@ -193,6 +193,21 @@ export class DocumentLoader {
     return viewport;
   }
 
+  /** Draw a blank white A4 sheet (for inserted pages that have no source page). Returns { width, height }. */
+  renderBlankPageToCanvas(canvas, scale = 1.0, rotation = 0, size = [595.28, 841.89]) {
+    const swap = rotation % 180 !== 0;
+    const width = Math.round((swap ? size[1] : size[0]) * scale);
+    const height = Math.round((swap ? size[0] : size[1]) * scale);
+    canvas.width = width;
+    canvas.height = height;
+    canvas.style.width = `${width}px`;
+    canvas.style.height = `${height}px`;
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, width, height);
+    return { width, height };
+  }
+
   async extractTextItems(page, scale = 1.0, rotation = 0) {
     const totalRotation = (page.rotate + rotation) % 360;
     const viewport = page.getViewport({ scale, rotation: totalRotation });

@@ -3,6 +3,7 @@
  * Supports 2-up, 4-up, 6-up, 8-up layouts, portrait/landscape, custom margins, gutters,
  * page borders, background color, ordering, and range filtering.
  */
+import { parsePageRange } from '../../../utils/page-range.js';
 import { PDFDocument, PDFName, rgb } from 'pdf-lib';
 
 function hexToRgb(hex) {
@@ -67,31 +68,8 @@ export class NupOps {
       return indices;
     }
 
-    const set = new Set();
-    const parts = rule.split(/[,;\s]+/).filter(Boolean);
-    for (const part of parts) {
-      if (part.includes('-')) {
-        const [startStr, endStr] = part.split('-');
-        const s = parseInt(startStr, 10);
-        const e = parseInt(endStr, 10);
-        if (!isNaN(s) && !isNaN(e)) {
-          const from = Math.max(1, Math.min(s, e));
-          const to = Math.min(totalCount, Math.max(s, e));
-          for (let p = from; p <= to; p++) set.add(p - 1);
-        }
-      } else {
-        const num = parseInt(part, 10);
-        if (!isNaN(num) && num >= 1 && num <= totalCount) {
-          set.add(num - 1);
-        }
-      }
-    }
-
-    if (set.size > 0) {
-      return Array.from(set).sort((a, b) => a - b);
-    }
-    for (let i = 0; i < totalCount; i++) indices.push(i);
-    return indices;
+    // Strict shared parser: a typo throws a readable error instead of silently touching every page.
+    return parsePageRange(rule, totalCount);
   }
 
   /**
@@ -106,7 +84,9 @@ export class NupOps {
 
     const layout = Number(config.layout || config.nUpCount || 2);
     const spec = this.LAYOUT_SPECS[layout] || this.LAYOUT_SPECS[2];
-    const orientation = (config.orientation || spec.defaultOrientation || 'portrait').toLowerCase();
+    // 'auto' (what the options panel sends until the user picks one) means "the layout's natural orientation".
+    const requested = String(config.orientation || '').toLowerCase();
+    const orientation = (requested === 'portrait' || requested === 'landscape') ? requested : (spec.defaultOrientation || 'portrait');
     const grid = spec[orientation] || spec[spec.defaultOrientation];
     const cols = Number(config.cols || grid.cols);
     const rows = Number(config.rows || grid.rows);

@@ -5,6 +5,7 @@
  * maintainability, and sub-second execution speed.
  */
 
+import './engine/safe-text.js'; // graceful fallback for characters outside the standard PDF fonts
 import { DocumentLoader } from './engine/document-loader.js';
 import { PageOperations } from './engine/page-ops.js';
 import { TransformOperations } from './engine/transform-ops.js';
@@ -49,6 +50,10 @@ export class PdfEngine {
 
   async getPage(pageNum) {
     return await this.loader.getPage(pageNum);
+  }
+
+  renderBlankPageToCanvas(canvas, scale = 1.0, rotation = 0, size) {
+    return this.loader.renderBlankPageToCanvas(canvas, scale, rotation, size);
   }
 
   async renderPageToCanvas(page, canvas, scale = 1.0, rotation = 0) {
@@ -237,6 +242,11 @@ export class PdfEngine {
   async extractDocumentText(pdfBytes = null) {
     const bytes = pdfBytes || this.rawBytes;
     return await ExtractionOcrOperations.extractDocumentText(bytes, this.pdfDoc);
+  }
+
+  async detectDocumentTitle(pdfBytes = null) {
+    const bytes = pdfBytes || this.rawBytes;
+    return await ExtractionOcrOperations.detectTitle(bytes);
   }
 
   async extractImages(pdfBytes = null) {

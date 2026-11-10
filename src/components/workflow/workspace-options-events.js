@@ -7,6 +7,7 @@
  */
 
 import * as pdfjsLib from 'pdfjs-dist';
+import { releasePdfDoc } from '../../utils/pdfjs-helpers.js';
 import { Toast } from '../toast.js';
 import { PageOperations } from '../../core/engine/page-ops.js';
 import { pdfEngine } from '../../core/pdf-engine.js';
@@ -14,6 +15,9 @@ import { signRequestModal } from './sign-request-modal.js';
 import { bindFormFillerEvents } from './workspace-form-options.js';
 import { bindRepairDiagnosticEvents } from './repair-diagnostic-view.js';
 import { bindSplitMergeEvents } from './workspace-split-merge-options.js';
+import { toFileNameStem } from '../../core/engine/text-extract.js';
+import { bindExtractPagesEvents } from './workspace-extract-pages-options.js';
+import { bindAnnotationsEvents } from './workspace-annotations-options.js';
 import { bindMetadataEvents } from './workspace-metadata-options.js';
 import { bindPageLabelsEvents } from './workspace-pagelabels-options.js';
 import { bindSanitizeEvents } from './workspace-sanitize-options.js';
@@ -197,7 +201,7 @@ export function bindWorkspaceOptionsEvents(manager) {
         await page.render({ canvasContext: ctx, viewport }).promise;
 
         const detected = PageOperations.detectWhitespaceCrop(canvas, 0.5);
-        pdfDoc.destroy();
+        await releasePdfDoc(pdfDoc);
 
         updateCropUI(detected.top, detected.right, detected.bottom, detected.left);
         Toast.success(`Auto-margins detected: T:${detected.top}pt R:${detected.right}pt B:${detected.bottom}pt L:${detected.left}pt`);
@@ -368,15 +372,14 @@ export function bindWorkspaceOptionsEvents(manager) {
       if (!primary || !primary.bytes) return;
       Toast.info('Scanning document title...');
       try {
-        const text = await pdfEngine.extractDocumentText(primary.bytes);
-        const lines = text.split('\n').map(l => l.trim()).filter(l => l.length > 2 && !l.startsWith('---'));
-        if (lines.length > 0) {
-          const heading = lines[0].replace(/[^a-zA-Z0-9_\-\s]/g, '').slice(0, 40).trim().replace(/\s+/g, '_');
-          if (heading) {
-            manager.renameCustomName = `${heading}.pdf`;
-            if (renameInp) renameInp.value = manager.renameCustomName;
-            Toast.success(`Detected title: ${heading}`);
-          }
+        const title = await pdfEngine.detectDocumentTitle(primary.bytes);
+        const stem = toFileNameStem(title, '');
+        if (stem) {
+          manager.renameCustomName = `${stem}.pdf`;
+          if (renameInp) renameInp.value = manager.renameCustomName;
+          Toast.success(`Detected title: ${title}`);
+        } else {
+          Toast.warning('No readable heading found. This looks like a scanned page: run OCR first, or type a name.');
         }
       } catch (e) {
         Toast.warning('Could not auto-detect title');
@@ -567,6 +570,12 @@ export function bindWorkspaceOptionsEvents(manager) {
   }
 
   // Scanner workspace listeners
+  const scanEnhanceChk = manager.container.querySelector('#chk-scan-contrast');
+  if (scanEnhanceChk) {
+    scanEnhanceChk.checked = manager.scanEnhance !== false;
+    scanEnhanceChk.onchange = (e) => { manager.scanEnhance = e.target.checked; };
+  }
+
   manager.container.querySelectorAll('.btn-scan-margin').forEach(btn => {
     btn.onclick = () => {
       manager.imgMargin = btn.getAttribute('data-margin') || '0';
@@ -624,6 +633,14 @@ export function bindWorkspaceOptionsEvents(manager) {
     };
   }
 
+  // Word to PDF page size (A4 / US Letter)
+  manager.container.querySelectorAll('.btn-word-size').forEach((btn) => {
+    btn.onclick = () => {
+      manager.wordPageSize = btn.dataset.size;
+      manager.render();
+    };
+  });
+
   // PDF to PPT presentation options listeners
   const pdfToPptModeSelect = manager.container.querySelector('#pdf-to-ppt-mode-select');
   if (pdfToPptModeSelect) {
@@ -653,6 +670,14 @@ export function bindWorkspaceOptionsEvents(manager) {
   // Advanced Split & Merge listeners
   if (['merge', 'split'].includes(manager.activeTool.id)) {
     bindSplitMergeEvents(manager);
+  }
+
+  if (manager.activeTool.id === 'remove-annotations') {
+    bindAnnotationsEvents(manager);
+  }
+
+  if (manager.activeTool.id === 'extract-pages') {
+    bindExtractPagesEvents(manager);
   }
 
   // PDF Metadata & XMP listeners

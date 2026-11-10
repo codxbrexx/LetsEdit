@@ -5,6 +5,7 @@
  * black text sharpness preservation, and toner savings telemetry reports.
  */
 
+import { parsePageRange } from '../../../utils/page-range.js';
 import { PDFDocument, PDFName, PDFRawStream, PDFStream, StandardFonts, rgb } from 'pdf-lib';
 import { decompressStreamBytes } from '../../pdf-redactor.js';
 
@@ -58,26 +59,7 @@ export class GrayscaleOps {
     let colorOperatorsReplaced = 0;
 
     // Filter page indices
-    let targetPages = [];
-    if (!options.pageRange || options.pageRange === 'all') {
-      targetPages = Array.from({ length: count }, (_, i) => i);
-    } else if (Array.isArray(options.pageRange)) {
-      targetPages = options.pageRange.map(p => p - 1).filter(p => p >= 0 && p < count);
-    } else if (typeof options.pageRange === 'string') {
-      const parts = options.pageRange.split(/[,;\s]+/).filter(Boolean);
-      for (const part of parts) {
-        if (part.includes('-')) {
-          const [s, e] = part.split('-').map(Number);
-          for (let p = s; p <= e; p++) {
-            if (p >= 1 && p <= count) targetPages.push(p - 1);
-          }
-        } else {
-          const p = Number(part);
-          if (p >= 1 && p <= count) targetPages.push(p - 1);
-        }
-      }
-    }
-    if (targetPages.length === 0) targetPages = Array.from({ length: count }, (_, i) => i);
+    const targetPages = parsePageRange(options.pageRange || 'all', count);
 
     // 1. Process Page Content Streams (Vectors, Text, Path strokes)
     for (const pageIdx of targetPages) {

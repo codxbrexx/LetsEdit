@@ -3,8 +3,28 @@
  * Manages document metadata, annotations per page, undo/redo, and autosave.
  */
 
+/**
+ * Copy the annotation map for undo history.
+ * Annotation objects and their mutable arrays (points, options) are copied; large immutable strings such as
+ * image data URLs are shared by reference instead of being duplicated for each of the 30 history entries.
+ */
+export function cloneAnnotations(map) {
+  const out = {};
+  for (const [page, list] of Object.entries(map || {})) {
+    out[page] = (list || []).map((a) => {
+      const copy = { ...a };
+      if (Array.isArray(a.points)) copy.points = a.points.map((pt) => ({ ...pt }));
+      if (Array.isArray(a.options)) copy.options = [...a.options];
+      return copy;
+    });
+  }
+  return out;
+}
+
 export class StateStore {
   constructor() {
+    this.editVersion = 0;   // bumps on every mutation (all mutations go through saveSnapshot / undo / redo)
+    this.savedVersion = 0;  // editVersion at the last successful export
     this.subscribers = new Set();
     this.reset();
   }
@@ -19,6 +39,12 @@ export class StateStore {
       activeTool: 'select',    // 'select', 'text', 'draw', 'highlight', 'whiteout', 'shape', 'sign', 'image', 'form'
       subTool: null,
       activeColor: '#000000',
+      activeHighlightColor: '#ffe14d', // highlighter has its own colour/width so it never inherits the black pen
+      activeHighlightWidth: 16,
+      activeHighlightMode: 'smart', // 'smart' snaps to the words under the drag; 'freehand' paints a free stroke
+      activeMarkupStyle: 'highlight', // 'highlight' | 'underline' | 'strikeout' (smart mode)
+      activeMarkupColors: { highlight: '#ffe14d', underline: '#dc2626', strikeout: '#dc2626' },
+      activeRedactMode: 'white', // 'white' = whiteout box, 'black' = black redaction box
       activeFontSize: 16,
       activeFontFamily: 'Helvetica',
       activeFontId: 'Helvetica',
@@ -33,6 +59,8 @@ export class StateStore {
       activeFillColor: 'transparent',
       pageRotations: {},       // pageNum (1-based) -> rotation (0, 90, 180, 270)
       pageOrder: [],           // array of page numbers representing active sequence, e.g. [1, 2, 3]
+      originalPageCount: 0,    // pages in the loaded PDF (logical pages above this are duplicates / blanks)
+      pageSources: {},         // logicalPage -> original page it shows (0 = blank). Missing = identity
       deletedPages: new Set(), // Set of deleted page numbers
       annotations: {},         // pageNum -> array of annotation items
       watermark: null,         // { text, opacity, rotation, color, fontSize }
@@ -69,7 +97,6 @@ export class StateStore {
   }
 
   notify(event, payload) {
-    this.saveRecoveryState();
     this.subscribers.forEach(cb => {
       try {
         cb(event, this.state, payload);
@@ -101,6 +128,8 @@ export class StateStore {
     this.state.pdfBytes = safeBytes;
     this.state.filename = filename;
     this.state.pageCount = pageCount;
+    this.state.originalPageCount = pageCount;
+    this.state.pageSources = {};
     this.state.pageRotations = {};
     this.state.pageOrder = [];
     this.state.deletedPages = new Set();
@@ -120,9 +149,68 @@ export class StateStore {
     this.notify('pages-reordered', { pageOrder: this.state.pageOrder });
   }
 
+  /** True when the document differs from the file that was loaded (annotations or page changes). */
+  hasEdits() {
+    const st = this.state;
+    if (!st.pdfBytes) return false;
+    return Object.values(st.annotations || {}).some(l => l && l.length) ||
+      Object.keys(st.pageSources || {}).length > 0 ||
+      st.deletedPages.size > 0 ||
+      Object.values(st.pageRotations || {}).some(r => r) ||
+      st.pageOrder.some((pg, i) => pg !== i + 1);
+  }
+
+  /** Unsaved = edited since load and since the last successful export. */
+  isDirty() {
+    return this.hasEdits() && this.editVersion !== this.savedVersion;
+  }
+
+  markSaved() {
+    this.savedVersion = this.editVersion;
+    this.notify('document-saved', {});
+  }
+
+  /** The serialisable part of the editing session (used for crash/refresh recovery). */
+  getSessionSnapshot() {
+    const st = this.state;
+    return {
+      pageCount: st.pageCount,
+      originalPageCount: st.originalPageCount,
+      pageOrder: [...st.pageOrder],
+      pageSources: { ...st.pageSources },
+      pageRotations: { ...st.pageRotations },
+      deletedPages: [...st.deletedPages],
+      annotations: cloneAnnotations(st.annotations)
+    };
+  }
+
+  /** Re-apply a recovered session on top of the freshly loaded original document. */
+  restoreSession(snap) {
+    const st = this.state;
+    st.pageCount = snap.pageCount;
+    st.originalPageCount = snap.originalPageCount;
+    st.pageOrder = [...snap.pageOrder];
+    st.pageSources = { ...snap.pageSources };
+    st.pageRotations = { ...snap.pageRotations };
+    st.deletedPages = new Set(snap.deletedPages);
+    st.annotations = snap.annotations;
+    st.history = [];
+    st.future = [];
+    this.editVersion++;
+    this.notify('document-loaded', { pageCount: st.pageCount, filename: st.filename, pageOrder: st.pageOrder });
+  }
+
+  /** Which page of the loaded PDF a logical page shows: 1-based original page, or 0 for a blank page. */
+  getPageSource(pageNum) {
+    const src = this.state.pageSources || {};
+    if (Object.prototype.hasOwnProperty.call(src, pageNum)) return src[pageNum];
+    return pageNum <= (this.state.originalPageCount || this.state.pageCount) ? pageNum : 0;
+  }
+
   addBlankPage(afterPageIndex = null) {
     this.saveSnapshot('Add Blank Page');
     const newPageNum = ++this.state.pageCount;
+    this.state.pageSources[newPageNum] = 0;
     this.state.annotations[newPageNum] = [];
     this.state.pageRotations[newPageNum] = 0;
     if (afterPageIndex === null || afterPageIndex < 0 || afterPageIndex >= this.state.pageOrder.length) {
@@ -136,8 +224,9 @@ export class StateStore {
   duplicatePage(pageNum) {
     this.saveSnapshot('Duplicate Page');
     const newPageNum = ++this.state.pageCount;
+    this.state.pageSources[newPageNum] = this.getPageSource(pageNum);
     const sourceAnnots = this.state.annotations[pageNum] || [];
-    this.state.annotations[newPageNum] = JSON.parse(JSON.stringify(sourceAnnots)).map(a => ({
+    this.state.annotations[newPageNum] = cloneAnnotations({ x: sourceAnnots }).x.map(a => ({
       ...a,
       id: 'ann_' + Date.now() + '_' + Math.random().toString(36).substr(2, 6)
     }));
@@ -214,11 +303,43 @@ export class StateStore {
 
   addAnnotation(pageNum, annotation, skipHistory = false) {
     if (!skipHistory) this.saveSnapshot('Add Annotation');
+    else this.editVersion++;
     if (!this.state.annotations[pageNum]) {
       this.state.annotations[pageNum] = [];
     }
     this.state.annotations[pageNum].push(annotation);
     this.notify('annotation-added', { pageNum, annotation });
+  }
+
+  /**
+   * Update an annotation while the user is typing inside its own on-screen control (form field, note text).
+   * Does NOT re-render the page (that would rebuild the input and drop focus after every keystroke) and
+   * groups a burst of typing into a single undo step.
+   */
+  updateAnnotationInline(pageNum, id, updates) {
+    const item = this.getAnnotations(pageNum).find(a => a.id === id);
+    if (!item) return;
+    if (!this._typingBurst) this.saveSnapshot('Edit Field'); // one undo step per burst
+    clearTimeout(this._typingBurst);
+    this._typingBurst = setTimeout(() => { this._typingBurst = null; }, 1200);
+    Object.assign(item, updates);
+    this.editVersion++;
+    this.notify('annotation-edited', { pageNum, id, updates });
+  }
+
+  /**
+   * Update while the user drags a colour picker or slider: the object repaints live, but the whole gesture
+   * is a single undo step instead of one history entry per input event.
+   */
+  updateAnnotationLive(pageNum, id, updates) {
+    const item = this.getAnnotations(pageNum).find(a => a.id === id);
+    if (!item) return;
+    if (!this._liveBurst) this.saveSnapshot('Adjust Object');
+    clearTimeout(this._liveBurst);
+    this._liveBurst = setTimeout(() => { this._liveBurst = null; }, 900);
+    Object.assign(item, updates);
+    this.editVersion++;
+    this.notify('annotation-updated', { pageNum, annotation: item });
   }
 
   updateAnnotation(pageNum, id, updates) {
@@ -256,12 +377,14 @@ export class StateStore {
   }
 
   saveSnapshot(actionName = 'Edit') {
+    this.editVersion++;
     const snapshot = {
       actionName,
       pageCount: this.state.pageCount,
-      annotations: JSON.parse(JSON.stringify(this.state.annotations)),
+      annotations: cloneAnnotations(this.state.annotations),
       pageRotations: { ...this.state.pageRotations },
       pageOrder: [...this.state.pageOrder],
+      pageSources: { ...this.state.pageSources },
       deletedPages: new Set(this.state.deletedPages),
       metadata: { ...this.state.metadata },
       cropSettings: this.state.cropSettings ? { ...this.state.cropSettings } : null,
@@ -278,11 +401,13 @@ export class StateStore {
 
   undo() {
     if (this.state.history.length === 0) return;
+    this.editVersion++;
     const currentSnapshot = {
       pageCount: this.state.pageCount,
-      annotations: JSON.parse(JSON.stringify(this.state.annotations)),
+      annotations: cloneAnnotations(this.state.annotations),
       pageRotations: { ...this.state.pageRotations },
       pageOrder: [...this.state.pageOrder],
+      pageSources: { ...this.state.pageSources },
       deletedPages: new Set(this.state.deletedPages),
       metadata: { ...this.state.metadata },
       cropSettings: this.state.cropSettings ? { ...this.state.cropSettings } : null,
@@ -296,6 +421,7 @@ export class StateStore {
     this.state.annotations = prev.annotations;
     this.state.pageRotations = prev.pageRotations;
     if (prev.pageOrder) this.state.pageOrder = [...prev.pageOrder];
+    if (prev.pageSources) this.state.pageSources = { ...prev.pageSources };
     this.state.deletedPages = prev.deletedPages;
     if (prev.metadata) this.state.metadata = { ...prev.metadata };
     this.state.cropSettings = prev.cropSettings ? { ...prev.cropSettings } : null;
@@ -310,11 +436,13 @@ export class StateStore {
 
   redo() {
     if (this.state.future.length === 0) return;
+    this.editVersion++;
     const currentSnapshot = {
       pageCount: this.state.pageCount,
-      annotations: JSON.parse(JSON.stringify(this.state.annotations)),
+      annotations: cloneAnnotations(this.state.annotations),
       pageRotations: { ...this.state.pageRotations },
       pageOrder: [...this.state.pageOrder],
+      pageSources: { ...this.state.pageSources },
       deletedPages: new Set(this.state.deletedPages),
       metadata: { ...this.state.metadata },
       cropSettings: this.state.cropSettings ? { ...this.state.cropSettings } : null,
@@ -328,6 +456,7 @@ export class StateStore {
     this.state.annotations = next.annotations;
     this.state.pageRotations = next.pageRotations;
     if (next.pageOrder) this.state.pageOrder = [...next.pageOrder];
+    if (next.pageSources) this.state.pageSources = { ...next.pageSources };
     this.state.deletedPages = next.deletedPages;
     if (next.metadata) this.state.metadata = { ...next.metadata };
     this.state.cropSettings = next.cropSettings ? { ...next.cropSettings } : null;
@@ -338,23 +467,6 @@ export class StateStore {
       canUndo: true,
       canRedo: this.state.future.length > 0
     });
-  }
-
-  saveRecoveryState() {
-    try {
-      if (!this.state.pdfBytes) return;
-      const data = {
-        filename: this.state.filename,
-        pageCount: this.state.pageCount,
-        annotations: this.state.annotations,
-        pageRotations: this.state.pageRotations,
-        deletedPages: Array.from(this.state.deletedPages),
-        timestamp: Date.now()
-      };
-      localStorage.setItem('pdf_editor_recovery_v2', JSON.stringify(data));
-    } catch (e) {
-      // Ignore quota errors
-    }
   }
 
   setUser(user) {

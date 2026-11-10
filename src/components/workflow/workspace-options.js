@@ -27,6 +27,8 @@ import {
 } from './workspace-office-options.js';
 import { renderHtmlToPdfOptionsHtml } from './workspace-html-to-pdf-options.js';
 import { renderExtractImagesOptionsHtml } from './workspace-extract-images-options.js';
+import { renderExtractPagesOptionsHtml } from './workspace-extract-pages-options.js';
+import { renderAnnotationsOptionsHtml } from './workspace-annotations-options.js';
 
   export function getBatesPositionCss(instance) {
     switch (instance.batesPos) {
@@ -129,6 +131,14 @@ import { renderExtractImagesOptionsHtml } from './workspace-extract-images-optio
           </div>
         </div>
       `;
+    }
+
+    if (id === 'remove-annotations') {
+      return renderAnnotationsOptionsHtml(instance);
+    }
+
+    if (id === 'extract-pages') {
+      return renderExtractPagesOptionsHtml(instance);
     }
 
     if (id === 'split') {
@@ -524,7 +534,7 @@ import { renderExtractImagesOptionsHtml } from './workspace-extract-images-optio
           <label class="workflow-options-label">Interleaving Order</label>
           <label style="display: flex; align-items: flex-start; gap: 10px; font-size: 13px; color: var(--text-main); cursor: pointer; user-select: none; margin-bottom: 12px;">
             <input type="checkbox" id="workflow-alternate-reverse" ${instance.alternateReverseB ? 'checked' : ''} style="margin-top: 2px;" />
-            <span>Reverse order of Document B<br/><small style="color: var(--text-muted); font-size: 11px;">Standard for automatic duplex sheet-feeder scanner runs</small></span>
+            <span>Reverse order of Document B<br/><small style="color: var(--text-muted); font-size: 11px;">Tick this when the back sides were scanned last-page-first (duplex scanner runs)</small></span>
           </label>
           <div style="font-size: 12px; color: var(--text-muted); line-height: 1.5; background: var(--bg-surface); padding: 10px 12px; border-radius: 6px; border: 1px solid var(--border-subtle);">
             Mixes Doc A (odd: 1, 3, 5...) and Doc B (even: 2, 4, 6...) into a single properly ordered document.
@@ -675,7 +685,7 @@ import { renderExtractImagesOptionsHtml } from './workspace-extract-images-optio
       return `
         <div class="workflow-options-group">
           <label class="workflow-options-label">Document Password (If Protected)</label>
-          <input type="password" id="workflow-unlock-password" class="input-sm" placeholder="Leave blank if owner-restricted" value="${instance.unlockPassword}" style="width: 100%; padding: 8px 12px; border-radius: 6px; border: 1px solid var(--border-subtle); background: var(--bg-card); color: var(--text-main); margin-bottom: 12px;" />
+          <input type="password" id="workflow-unlock-password" class="input-sm" placeholder="Password (leave blank if only print/copy restricted)" value="${instance.unlockPassword}" style="width: 100%; padding: 8px 12px; border-radius: 6px; border: 1px solid var(--border-subtle); background: var(--bg-card); color: var(--text-main); margin-bottom: 12px;" />
           <div style="font-size: 12px; color: var(--text-muted); line-height: 1.5; background: var(--bg-surface); padding: 10px 12px; border-radius: 6px; border: 1px solid var(--border-subtle);">
             If the PDF has restrictions preventing printing, copying, or form changes, LetsEdit strips the encryption dictionary so you have full unrestricted access.
           </div>

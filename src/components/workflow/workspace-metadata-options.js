@@ -4,6 +4,7 @@
  * Modular sub-component keeping workspace-options.js safely < 1,000 lines.
  */
 
+import { Toast } from '../toast.js';
 import { MetadataOps } from '../../core/engine/operations/metadata-ops.js';
 
 export function renderMetadataOptionsHtml(instance) {
@@ -148,22 +149,22 @@ export function bindMetadataEvents(manager) {
   // 1. 1-Click Privacy Strip
   const stripBtn = document.getElementById('meta-btn-strip-all');
   if (stripBtn) {
-    stripBtn.addEventListener('click', async () => {
-      const confirmed = window.confirm(
-        'Are you sure you want to sanitize this document? All author names, application tags, keywords, and XMP streams will be cleared.'
-      );
-      if (!confirmed) return;
-
-      document.getElementById('meta-input-title').value = '';
-      document.getElementById('meta-input-author').value = '';
-      document.getElementById('meta-input-subject').value = '';
-      document.getElementById('meta-input-keywords').value = '';
-      document.getElementById('meta-input-creator').value = '';
-      document.getElementById('meta-input-producer').value = '';
+    stripBtn.addEventListener('click', () => {
+      // Staged only: nothing in the file changes until the user presses Apply, so no blocking confirm() dialog.
+      for (const id of ['title', 'author', 'subject', 'keywords', 'creator', 'producer']) {
+        const el = document.getElementById(`meta-input-${id}`);
+        if (el) el.value = '';
+      }
       const rawXmp = document.getElementById('meta-raw-xmp');
       if (rawXmp) rawXmp.textContent = '(Metadata stripped - ready to sanitize on Apply)';
       manager.metadataPendingStrip = true;
+      Toast.info('All metadata fields cleared. Press Apply to remove them from the file.');
     });
+    // Typing in any field afterwards means the user wants those values, not a blanket strip.
+    for (const id of ['title', 'author', 'subject', 'keywords', 'creator', 'producer']) {
+      const el = document.getElementById(`meta-input-${id}`);
+      if (el) el.addEventListener('input', () => { manager.metadataPendingStrip = false; });
+    }
   }
 
   // 2. Load Sample Document

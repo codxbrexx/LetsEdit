@@ -142,3 +142,37 @@
   opacity: 0.94;
   transform: translateY(-1px);
 }
+
+/* Navbar labels ("Open PDF", "Apply changes", "Log in", ...) must stay on one line */
+.app-navbar button,
+.app-navbar .btn,
+.app-navbar .nav-btn {
+  white-space: nowrap;
+}
+
+/* Mid-size desktops: secondary navbar actions collapse to icons (tooltips remain) so
+   "Apply changes" and the account button are never pushed off-screen. */
+@media (min-width: 769px) and (max-width: 1599px) {
+  .app-navbar #btn-studio-home > span,
+  .app-navbar #btn-open-all-tools > span,
+  .app-navbar #btn-open-docs > span,
+  .app-navbar #btn-open-pdf > span {
+    display: none;
+  }
+}
+
+/* Narrow desktops: page/zoom controls already live in the floating bar at the bottom of the canvas */
+@media (min-width: 769px) and (max-width: 1199px) {
+  .app-navbar .page-nav-group,
+  .app-navbar .zoom-group,
+  .app-navbar .page-nav-group + .navbar-divider,
+  .app-navbar .zoom-group + .navbar-divider {
+    display: none;
+  }
+}
+
+/* Long file names must never push the account/apply buttons off-screen */
+@media (min-width: 769px) and (max-width: 1399px) {
+  .file-title-pill { max-width: 150px; }
+  .file-title-pill .file-name-tag { max-width: 105px; }
+}

@@ -59,6 +59,8 @@ export class ToolWorkflowManager {
     this.compressLevel = 'recommended';
     this.splitMode = 'ranges'; // 'ranges' | 'all' | 'size' | 'bookmarks'
     this.splitRange = '1-2';
+    this.extractRange = '1';
+    this.annotGroups = ['markup', 'comments', 'drawings', 'stamps'];
     this.splitMaxBytes = 5242880; // 5 MB
     this.splitEveryN = 2;
     this.imageDpi = '150';
@@ -92,7 +94,7 @@ export class ToolWorkflowManager {
     this.batesColor = '#1e293b';
     this.nupCount = 2;
     this.splitHalfDirection = 'vertical';
-    this.alternateReverseB = true;
+    this.alternateReverseB = false;
     this.flipDirection = 'horizontal';
     this.grayscalePreviewActive = true;
     this.extractedTextPreview = '';
@@ -159,6 +161,7 @@ export class ToolWorkflowManager {
     this.uploadedFiles = [];
     this.processedBlob = null;
     this.stage = 'upload';
+    this.metadataPendingStrip = false;
     this.deskewAngle = 0;
     this.organizePages = [];
     this.draggedPageIndex = null;
@@ -175,7 +178,7 @@ export class ToolWorkflowManager {
     this.batesColor = '#1e293b';
     this.nupCount = 2;
     this.splitHalfDirection = 'vertical';
-    this.alternateReverseB = true;
+    this.alternateReverseB = false;
 
     document.body.classList.remove('show-landing', 'show-studio');
     document.body.classList.add('show-tool-workflow');
@@ -222,6 +225,28 @@ export class ToolWorkflowManager {
     } else if (this.stage === 'complete') {
       this.renderSuccessScreen();
     }
+  }
+
+  /**
+   * Re-render the workspace after an option changed state (preset buttons, layout tiles, scans...).
+   * About 40 option handlers call this; it used to be undefined, so they either threw or silently did nothing.
+   * Scroll position and the focused field are preserved so typing and clicking do not jump around.
+   */
+  renderOptions() {
+    if (!this.container || this.stage !== 'workspace') return;
+    const sidebar = this.container.querySelector('.workflow-sidebar-card');
+    const sidebarScroll = sidebar ? sidebar.scrollTop : 0;
+    const pageScroll = typeof window !== 'undefined' ? window.scrollY : 0;
+    const focusedId = typeof document !== 'undefined' ? document.activeElement?.id : '';
+    this.render();
+    const next = this.container.querySelector('.workflow-sidebar-card');
+    if (next) next.scrollTop = sidebarScroll;
+    if (typeof window !== 'undefined') window.scrollTo(0, pageScroll);
+    if (focusedId) this.container.querySelector(`#${CSS.escape(focusedId)}`)?.focus?.({ preventScroll: true });
+  }
+
+  renderOptionsPanel() {
+    this.renderOptions();
   }
 
   renderUploadPrompt() {

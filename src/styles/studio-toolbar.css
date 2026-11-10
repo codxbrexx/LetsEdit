@@ -24,7 +24,20 @@
 
 @media (min-width: 1440px) {
   .app-toolbar {
-    justify-content: center;
+    /* "safe" prevents the unreachable left-edge clipping that plain centering causes on overflow */
+    justify-content: safe center;
+  }
+}
+
+/* Mid-size desktops: keep every tool reachable by showing the main tools icon-only
+   (each button keeps its tooltip); dropdown menus keep their labels. */
+@media (min-width: 769px) and (max-width: 1699px) {
+  .app-toolbar .tool-btn:not(.dropdown-trigger) > span {
+    display: none;
+  }
+  .app-toolbar .tool-btn:not(.dropdown-trigger) {
+    padding-left: 10px;
+    padding-right: 10px;
   }
 }
 

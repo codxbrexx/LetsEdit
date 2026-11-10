@@ -6,12 +6,17 @@
  * Office Conversions (Word, Excel, PPT, HTML), Redaction, Organize, Split, and Sign.
  */
 
+import { splitKeywordList } from '../../core/engine/redact-locate.js';
+import { toFileNameStem } from '../../core/engine/text-extract.js';
+import { defaultHeaderFooterConfig } from './workspace-header-footer-options.js';
+import { enhanceDocumentImage } from '../../core/engine/image-enhance.js';
+import { escapeHtml } from '../../utils/pdfjs-helpers.js';
 import * as pdfjsLib from 'pdfjs-dist';
 import { PDFDocument, PDFName, degrees, StandardFonts, rgb } from 'pdf-lib';
 import JSZip from 'jszip';
 import { pdfEngine } from '../../core/pdf-engine.js';
 import { PageOperations } from '../../core/engine/page-ops.js';
-import { applyPdfEncryption } from '../../core/pdf-crypto.js';
+import { encryptPdfBytes, isPdfEncrypted } from '../../core/pdf-security.js';
 import { redactPageContentStreams } from '../../core/pdf-redactor.js';
 import { Toast } from '../toast.js';
 import { hexToRgb } from '../../utils/helpers.js';
@@ -23,11 +28,15 @@ export async function processSingleDocument(manager, tool, file) {
   const id = tool.id;
 
   if (id === 'compress') {
-    const res = await pdfEngine.compressPdf(primary.bytes, manager.compressLevel);
+    const res = await pdfEngine.compressPdf(primary.bytes, {
+      level: manager.compressLevel,
+      removeMetadata: !!manager.compressRemoveMetadata
+    });
+    manager.lastCompressReport = res.report;
     return {
       name: `Compressed_${primary.name}`,
-      bytes: res.compressedBytes,
-      blob: new Blob([res.compressedBytes], { type: 'application/pdf' }),
+      bytes: res.bytes,
+      blob: new Blob([res.bytes], { type: 'application/pdf' }),
       metrics: {
         originalSize: res.originalSize,
         compressedSize: res.compressedSize,
@@ -62,18 +71,15 @@ export async function processSingleDocument(manager, tool, file) {
       watermarkReport: wmBytes.report
     };
   } else if (id === 'security') {
-    const srcDoc = await PDFDocument.load(primary.bytes);
-    applyPdfEncryption(
-      srcDoc,
-      manager.protectPassword,
-      manager.protectPassword,
-      {
+    const encBytes = await encryptPdfBytes(primary.bytes, {
+      userPassword: manager.protectPassword,
+      ownerPassword: manager.protectOwnerPassword || '',
+      permissions: {
         printing: manager.allowPrinting,
         copying: manager.allowCopying,
         modifying: false
       }
-    );
-    const encBytes = await srcDoc.save({ updateMetadata: false });
+    });
     return {
       name: `Protected_${primary.name}`,
       bytes: encBytes,
@@ -112,7 +118,7 @@ export async function processSingleDocument(manager, tool, file) {
       blob: new Blob([flippedBytes], { type: 'application/pdf' })
     };
   } else if (id === 'pdfa') {
-    const profile = instance.pdfaProfile || 'pdfa-1b';
+    const profile = manager.pdfaProfile || 'pdfa-1b';
     const pdfaBytes = await pdfEngine.convertToPdfA(primary.bytes, { profile });
     const validation = await pdfEngine.validatePdfA(pdfaBytes);
     const cleanPrefix = profile.toUpperCase().replace('-', '_');
@@ -289,23 +295,34 @@ export async function processSingleDocument(manager, tool, file) {
       report: pptxResult.report
     };
   } else if (id === 'unlock') {
+    if (!(await isPdfEncrypted(primary.bytes))) {
+      Toast.info('This PDF was not password protected - saved a clean copy.');
+    }
     const unlockedBytes = await pdfEngine.unlockPdf(primary.bytes, manager.unlockPassword || '');
     return {
       name: `Unlocked_${primary.name}`,
       bytes: unlockedBytes,
       blob: new Blob([unlockedBytes], { type: 'application/pdf' })
     };
+  } else if (id === 'extract-pages') {
+    if (!String(manager.extractRange ?? '1').trim()) throw new Error('Choose at least one page to extract.');
+    const extracted = await PageOperations.extractPages(primary.bytes, manager.extractRange ?? '1');
+    const base = primary.name.replace(/\.pdf$/i, '');
+    return {
+      name: `${base}_pages_${extracted.pages.length === 1 ? extracted.pages[0] : `${extracted.pages.length}pp`}.pdf`,
+      bytes: extracted.bytes,
+      blob: new Blob([extracted.bytes], { type: 'application/pdf' })
+    };
   } else if (id === 'remove-annotations') {
-    const cleanDoc = await PDFDocument.load(primary.bytes);
-    const pCount = cleanDoc.getPageCount();
-    for (let i = 0; i < pCount; i++) {
-      cleanDoc.getPage(i).node.delete(PDFName.of('Annots'));
-    }
-    const cleanBytes = await cleanDoc.save();
+    const cleaned = await PageOperations.removeAnnotations(primary.bytes, { groups: manager.annotGroups });
+    manager.lastOperationMessage = cleaned.removed === 0
+      ? 'No matching annotations were found - the document is unchanged.'
+      : `Removed ${cleaned.removed} annotation${cleaned.removed === 1 ? '' : 's'}.`;
+    if (cleaned.removed === 0) Toast.info(manager.lastOperationMessage); else Toast.success(manager.lastOperationMessage);
     return {
       name: `Cleaned_${primary.name}`,
-      bytes: cleanBytes,
-      blob: new Blob([cleanBytes], { type: 'application/pdf' })
+      bytes: cleaned.bytes,
+      blob: new Blob([cleaned.bytes], { type: 'application/pdf' })
     };
   } else if (['pagenumbers', 'page-numbers', 'pagenumbers-pdf', 'add-page-numbers'].includes(id)) {
     const config = {
@@ -469,7 +486,11 @@ export async function processSingleDocument(manager, tool, file) {
       outlinesResult: inspection
     };
   } else if (['header-footer', 'header_footer', 'add-header-footer'].includes(id)) {
-    const config = manager.headerFooterConfig || {};
+    const config = manager.headerFooterConfig || defaultHeaderFooterConfig();
+    const zones = ['leftHeader', 'centerHeader', 'rightHeader', 'leftFooter', 'centerFooter', 'rightFooter'];
+    if (!zones.some((z) => String(config[z] || '').trim())) {
+      throw new Error('Type something into at least one header or footer zone first.');
+    }
     const updatedBytes = await PageOperations.applyHeaderFooter(primary.bytes, config, {
       fileName: primary.name,
       title: primary.name?.replace(/\.[^/.]+$/, '')
@@ -482,13 +503,20 @@ export async function processSingleDocument(manager, tool, file) {
       headerFooterReport: updatedBytes.report
     };
   } else if (['redact', 'redact-pdf'].includes(id)) {
-    const kwList = (manager.redactKeywords || '').split(/[,;\n]+/).map(k => k.trim()).filter(Boolean);
+    const kwList = splitKeywordList(manager.redactKeywords || '');
+    const patterns = manager.redactPatterns || ['ssn', 'credit_card'];
+    if (kwList.length === 0 && patterns.length === 0) {
+      throw new Error('Type a word or phrase to redact, or tick at least one pattern (SSN, card, email, phone).');
+    }
     const redactedBytes = await PageOperations.applyRedaction(primary.bytes, {
       keywords: kwList,
-      patterns: manager.redactPatterns || ['ssn', 'credit_card'],
+      patterns,
       appearance: manager.redactColor || '#000000',
       overlayText: manager.redactOverlayText !== undefined ? manager.redactOverlayText : '[REDACTED]'
     });
+    if (redactedBytes.changed === false) {
+      throw new Error('Nothing was redacted: no matches were found. Check the spelling, or run OCR first if this is a scanned document.');
+    }
     manager.lastRedactResult = redactedBytes.report;
     return {
       name: `Redacted_${primary.name}`,
@@ -563,12 +591,14 @@ export async function processSingleDocument(manager, tool, file) {
       blob: new Blob([pdfBytes], { type: 'application/pdf' })
     };
   } else if (id === 'rename') {
-    const text = await pdfEngine.extractDocumentText(primary.bytes);
-    const autoName = (text.split('\n').find(l => l.trim().length > 3) || 'Renamed_Document')
-      .trim()
-      .replace(/[/\\?%*:|"<>]/g, '_')
-      .substring(0, 40);
-    const finalName = (manager.renameCustomName || '').trim() || autoName;
+    // Whatever the panel shows is what gets used (it is pre-filled with the detected title).
+    const typed = ((manager.container?.querySelector('#workflow-rename-input')?.value) ?? manager.renameCustomName ?? '').trim();
+    let autoName = '';
+    if (!typed) {
+      try { autoName = toFileNameStem(await pdfEngine.detectDocumentTitle(primary.bytes)); } catch { autoName = ''; }
+      if (!autoName || autoName === 'Renamed_Document') autoName = primary.name.replace(/\.pdf$/i, '') || 'Renamed_Document';
+    }
+    const finalName = typed || autoName;
     const fn = finalName.toLowerCase().endsWith('.pdf') ? finalName : `${finalName}.pdf`;
     return {
       name: fn,
@@ -639,7 +669,7 @@ export async function executeAction(manager) {
         batchProgressModal.updateFileProgress(i, 20, 'Processing...');
 
         if (execBtn) {
-          execBtn.innerHTML = `<span>Processing ${i + 1} of ${manager.uploadedFiles.length} (${f.name.substring(0, 16)})...</span>`;
+          execBtn.innerHTML = `<span>Processing ${i + 1} of ${manager.uploadedFiles.length} (${escapeHtml(f.name.substring(0, 16))})...</span>`;
         }
 
         try {
@@ -867,7 +897,14 @@ export async function executeAction(manager) {
       manager.processedBlob = new Blob([mixedBytes], { type: 'application/pdf' });
       manager.processedFilename = `Mixed_${manager.uploadedFiles[0].name}`;
     } else if (t.id === 'scan') {
-      const imgList = manager.uploadedFiles.map(f => ({ bytes: f.bytes, name: f.name }));
+      // "Auto-enhance document contrast": levels each page image so paper turns white and ink turns dark.
+      // If an image cannot be processed the original is used, so one bad frame never fails the job.
+      const enhance = manager.scanEnhance !== false;
+      const imgList = [];
+      for (const f of manager.uploadedFiles) {
+        const better = enhance ? await enhanceDocumentImage(f.bytes) : null;
+        imgList.push({ bytes: better || f.bytes, name: f.name });
+      }
       const pdfBytes = await PageOperations.imagesToPdf(imgList, {
         orientation: 'portrait',
         margin: parseInt(manager.imgMargin, 10) || 0

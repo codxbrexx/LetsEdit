@@ -7,6 +7,8 @@
  *   Split by Bookmarks, and Split by Text / Keyword / Invoice Change with dynamic patterns.
  */
 
+import { parsePageGroups } from '../../utils/page-range.js';
+
 export function renderAdvancedMergeOptionsHtml(manager) {
   return `
     <div class="workflow-options-group">
@@ -108,8 +110,9 @@ export function renderAdvancedSplitOptionsHtml(manager) {
           <label style="font-size: 12px; font-weight: 600; color: var(--text-main); display: block; margin-bottom: 4px;">Page Ranges</label>
           <input type="text" id="split-range-input" class="input-sm" style="width: 100%; padding: 8px 12px; border-radius: 6px; border: 1px solid var(--border-subtle); background: var(--bg-card); color: var(--text-main);" value="${manager.splitRange || '1'}" placeholder="e.g. 1-2, 3-5" />
           <span style="font-size: 11px; color: var(--text-muted); display: block; margin-top: 4px;">
-            Specify comma-separated ranges. Example: <code>1-${Math.min(2, pageCount)}, ${Math.min(3, pageCount)}-${pageCount}</code>
+            Each comma-separated range becomes its own PDF. Example: <code>1-${Math.min(2, pageCount)}, ${Math.min(3, pageCount)}-${pageCount}</code>. Use <code>5-</code> for "page 5 to the end".
           </span>
+          <span id="split-range-status" role="status" aria-live="polite" style="font-size: 12px; display: block; margin-top: 6px; min-height: 16px;"></span>
         </div>
       ` : mode === 'all' ? `
         <div style="background: var(--bg-surface); padding: 10px 12px; border-radius: 8px; border: 1px solid var(--border-subtle); font-size: 12px; color: var(--text-muted); margin-top: 6px;">
@@ -236,9 +239,24 @@ export function bindSplitMergeEvents(manager) {
   // Split range input
   const splitRangeInp = container.querySelector('#split-range-input');
   if (splitRangeInp) {
+    const status = container.querySelector('#split-range-status');
+    const total = manager.uploadedFiles[0]?.pageCount || 1;
+    const check = () => {
+      let msg = null;
+      let groups = 0;
+      try { groups = parsePageGroups(manager.splitRange, total).length; } catch (err) { msg = err.message; }
+      if (status) {
+        status.style.color = msg ? '#dc2626' : 'var(--text-muted)';
+        status.textContent = msg || `${groups} file${groups === 1 ? '' : 's'} will be created`;
+      }
+      const btn = container.querySelector('#btn-workspace-execute');
+      if (btn) btn.disabled = !!msg;
+    };
     splitRangeInp.oninput = (e) => {
       manager.splitRange = e.target.value;
+      check();
     };
+    check();
   }
 
   // Split size input

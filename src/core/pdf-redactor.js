@@ -58,27 +58,36 @@ export function pdfHexToString(hex) {
 export function sanitizeContentStream(contentString, redactionBoxes, textTargets = []) {
   let result = contentString;
 
-  // 1. Scrub explicit text targets (e.g. from Find & Replace or explicit redaction words)
-  for (const target of textTargets) {
+  // 1. Scrub explicit text targets (e.g. from Find & Replace or explicit redaction words).
+  //    A target is a string, or { text, padWidthPt, fontSizePt }: the removed glyphs are replaced by
+  //    spaces of roughly the same advance width so the remainder of the line does not shift left.
+  for (const entry of textTargets) {
+    const target = typeof entry === 'string' ? entry : entry && entry.text;
     if (!target) continue;
+    let padCount = 0;
+    if (entry && typeof entry === 'object' && entry.padWidthPt > 0 && entry.fontSizePt > 0) {
+      padCount = Math.max(0, Math.round(entry.padWidthPt / (0.278 * entry.fontSizePt)));
+    }
+    const padLiteral = ' '.repeat(padCount);
+    const padHex = '20'.repeat(padCount);
 
     // A. Literal string format: (Sensitive Text) Tj
     const escapedTarget = target.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const literalRegex = new RegExp(`\\(${escapedTarget}\\)\\s*Tj`, 'gi');
-    result = result.replace(literalRegex, '() Tj');
+    result = result.replace(literalRegex, `(${padLiteral}) Tj`);
 
     // B. Hex string format: <434F4E46...> Tj
     const hexTarget = stringToPdfHex(target);
     const hexRegex = new RegExp(`<${hexTarget}>\\s*Tj`, 'gi');
-    result = result.replace(hexRegex, '<> Tj');
+    result = result.replace(hexRegex, `<${padHex}> Tj`);
 
     // C. Inside TJ array: [(...) ...] TJ
     const arrayLiteralRegex = new RegExp(`\\(${escapedTarget}\\)`, 'gi');
-    result = result.replace(arrayLiteralRegex, '()');
+    result = result.replace(arrayLiteralRegex, `(${padLiteral})`);
 
     // D. Purge substring occurrences in any hex or literal text tokens
-    result = result.replace(new RegExp(hexTarget, 'gi'), '');
-    result = result.replace(new RegExp(escapedTarget, 'g'), '');
+    result = result.replace(new RegExp(hexTarget, 'gi'), padHex);
+    result = result.replace(new RegExp(escapedTarget, 'g'), padLiteral);
   }
 
   // 2. Scrub by bounding box coordinates

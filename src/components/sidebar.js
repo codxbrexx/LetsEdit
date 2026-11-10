@@ -46,10 +46,9 @@ export class Sidebar {
     // Add Blank Page
     this.container.querySelector('#sidebar-add-page-btn').onclick = async () => {
       try {
-        Toast.info('Appending blank page...');
-        const newCount = await pdfEngine.appendBlankPage();
         store.addBlankPage();
-        Toast.success(`Added page ${newCount}!`);
+        const active = store.getState().pageOrder.filter(pg => !store.getState().deletedPages.has(pg)).length;
+        Toast.success(`Added blank page (document now has ${active} pages)`);
       } catch (err) {
         console.error(err);
         Toast.error('Failed to append blank page: ' + err.message);
@@ -57,19 +56,28 @@ export class Sidebar {
     };
 
     // Merge External PDF Workflow
-    this.container.querySelector('#sidebar-merge-pdf-btn').onclick = () => {
-      router.navigate('/merge_pdf');
-    };
+    // Appends another PDF's pages to the open document (the dedicated Merge tool stays in the Tools menu).
+    this.container.querySelector('#sidebar-merge-pdf-btn').onclick = () => mergeInput.click();
 
     mergeInput.onchange = async (e) => {
       const file = e.target.files[0];
       if (file && file.type === 'application/pdf') {
         try {
-          Toast.info(`Merging ${file.name}...`);
+          Toast.info(`Adding ${file.name}...`);
           const bytes = await readFileAsArrayBuffer(file);
+          const st = store.getState();
+          const hasEdits = Object.values(st.annotations || {}).some(l => l && l.length) ||
+            Object.keys(st.pageSources || {}).length > 0 || st.deletedPages.size > 0 ||
+            Object.values(st.pageRotations || {}).some(r => r) ||
+            st.pageOrder.some((pg, i) => pg !== i + 1);
+          if (hasEdits) {
+            // Merging rebuilds the file, so apply the current edits first instead of silently dropping them.
+            const baked = await pdfEngine.exportPdf(st);
+            await pdfEngine.loadPdf(baked);
+          }
           const totalPages = await pdfEngine.mergeExternalPdf(bytes);
-          store.setDocument(pdfEngine.rawBytes, store.getState().filename, totalPages);
-          Toast.success(`Merged ${file.name}! Total pages: ${totalPages}`);
+          store.setDocument(pdfEngine.rawBytes, st.filename, totalPages);
+          Toast.success(`Added ${file.name}: ${totalPages} pages total${hasEdits ? ' (your edits were applied first)' : ''}`);
         } catch (err) {
           console.error(err);
           Toast.error('Failed to merge PDF: ' + err.message);
@@ -79,7 +87,7 @@ export class Sidebar {
     };
 
     store.subscribe((event, state) => {
-      if (['document-loaded', 'page-rotated', 'page-deleted', 'pages-reordered', 'page-added'].includes(event)) {
+      if (['document-loaded', 'page-rotated', 'page-deleted', 'pages-reordered', 'page-added', 'page-duplicated', 'undo-performed', 'redo-performed'].includes(event)) {
         this.renderThumbnails(state);
       }
     });
@@ -99,6 +107,19 @@ export class Sidebar {
     const activeCount = pageOrder.length;
     this.pageCountEl.textContent = activeCount.toString();
 
+    // Thumbnails render lazily, only as they scroll near view (a 500-page file must not render 500 pages up front)
+    if (this.thumbObserver) this.thumbObserver.disconnect();
+    this.thumbObserver = typeof IntersectionObserver !== 'undefined'
+      ? new IntersectionObserver((entries) => {
+          for (const entry of entries) {
+            if (!entry.isIntersecting) continue;
+            this.thumbObserver.unobserve(entry.target);
+            const job = entry.target._thumbJob;
+            if (job) this.renderThumbCanvas(job.p, job.canvas, job.rotation);
+          }
+        }, { rootMargin: '500px 0px' })
+      : null;
+
     pageOrder.forEach((p, seqIdx) => {
       const card = document.createElement('div');
       card.className = 'thumb-card';
@@ -108,6 +129,9 @@ export class Sidebar {
 
       const canvas = document.createElement('canvas');
       canvas.className = 'thumb-canvas';
+      // Placeholder with an A4 aspect ratio so the list does not jump while thumbnails load
+      canvas.width = 150;
+      canvas.height = 212;
 
       const footer = document.createElement('div');
       footer.className = 'thumb-footer';
@@ -209,14 +233,25 @@ export class Sidebar {
         Toast.info(`Deleted page ${seqIdx + 1}`);
       };
 
-      // Render thumbnail canvas
-      this.renderThumbCanvas(p, canvas, state.pageRotations[p] || 0);
+      // Render the thumbnail when it comes into view
+      const rotation = state.pageRotations[p] || 0;
+      if (this.thumbObserver) {
+        card._thumbJob = { p, canvas, rotation };
+        this.thumbObserver.observe(card);
+      } else {
+        this.renderThumbCanvas(p, canvas, rotation);
+      }
     });
   }
 
   async renderThumbCanvas(pageNum, canvas, rotation) {
     try {
-      const page = await pdfEngine.getPage(pageNum);
+      const source = store.getPageSource(pageNum);
+      if (!source) {
+        pdfEngine.renderBlankPageToCanvas(canvas, 0.25, rotation);
+        return;
+      }
+      const page = await pdfEngine.getPage(source);
       const totalRotation = (page.rotate + rotation) % 360;
       const viewport = page.getViewport({ scale: 0.25, rotation: totalRotation });
 

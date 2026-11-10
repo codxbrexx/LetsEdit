@@ -5,6 +5,7 @@
  * and Opacity Blend Overlay, paired with text difference metrics and visual report export.
  */
 
+import { ownedBytes } from '../utils/pdfjs-helpers.js';
 import * as pdfjsLib from 'pdfjs-dist';
 import { pdfEngine } from '../core/pdf-engine.js';
 import { store } from '../core/state-store.js';
@@ -484,8 +485,8 @@ export class CompareModal {
 
       // Load PDF.js documents for interactive canvas rendering
       if (typeof window !== 'undefined' && pdfjsLib) {
-        const loadTaskA = pdfjsLib.getDocument({ data: this.bytesA });
-        const loadTaskB = pdfjsLib.getDocument({ data: this.bytesB });
+        const loadTaskA = pdfjsLib.getDocument({ data: ownedBytes(this.bytesA) });
+        const loadTaskB = pdfjsLib.getDocument({ data: ownedBytes(this.bytesB) });
         this.pdfDocA = await loadTaskA.promise;
         this.pdfDocB = await loadTaskB.promise;
         this.totalPages = Math.max(this.pdfDocA.numPages, this.pdfDocB.numPages);

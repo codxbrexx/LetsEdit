@@ -4,7 +4,11 @@
  * sample document loading, camera capture, thumbnail generation, and page unpacking.
  */
 
+import { toFileNameStem } from '../../core/engine/text-extract.js';
 import * as pdfjsLib from 'pdfjs-dist';
+import { releasePdfDoc } from '../../utils/pdfjs-helpers.js';
+import { isPdfEncrypted, decryptPdfBytes } from '../../core/pdf-security.js';
+import { promptForPdfPassword } from '../password-prompt-modal.js';
 import { pdfEngine } from '../../core/pdf-engine.js';
 import { store } from '../../core/state-store.js';
 import { Toast } from '../toast.js';
@@ -291,10 +295,27 @@ export async function handleIncomingFiles(manager, files) {
 
   for (const f of files) {
     try {
-      const bytes = f.mockBytes || (await readFileAsArrayBuffer(f));
+      let bytes = f.mockBytes || (await readFileAsArrayBuffer(f));
+      const looksPdf = (f.type === 'application/pdf') || f.name.toLowerCase().endsWith('.pdf');
+
+      // Password-protected PDF: ask for the password (except in Unlock, which handles it itself).
+      if (looksPdf && manager.activeTool.id !== 'unlock' && typeof document !== 'undefined' && await isPdfEncrypted(new Uint8Array(bytes))) {
+        const unlocked = await promptForPdfPassword({
+          fileName: f.name,
+          verify: (pw) => decryptPdfBytes(new Uint8Array(bytes), pw)
+        });
+        if (!unlocked) {
+          Toast.warning(`Skipped "${f.name}" (password protected)`);
+          continue;
+        }
+        const out = unlocked.result;
+        bytes = out.buffer.slice(out.byteOffset, out.byteOffset + out.byteLength);
+        Toast.success(`Unlocked ${f.name}`);
+      }
+
       const item = {
         name: f.name,
-        size: f.size || bytes.byteLength,
+        size: bytes.byteLength || f.size,
         type: f.type || 'application/pdf',
         bytes: bytes,
         rotation: 0,
@@ -321,7 +342,7 @@ export async function handleIncomingFiles(manager, files) {
           const ctx = canvas.getContext('2d');
           await page.render({ canvasContext: ctx, viewport }).promise;
           item.thumbnailUrl = canvas.toDataURL('image/jpeg', 0.85);
-          pdfDoc.destroy();
+          await releasePdfDoc(pdfDoc);
         } catch (pdfErr) {
           console.warn('PDF thumbnail generation skipped:', item.name, pdfErr);
         }
@@ -353,12 +374,8 @@ export async function handleIncomingFiles(manager, files) {
   }
   if (manager.activeTool.id === 'rename' && manager.uploadedFiles.length > 0) {
     try {
-      const text = await pdfEngine.extractDocumentText(manager.uploadedFiles[0].bytes);
-      const lines = text.split('\n').map(l => l.trim()).filter(l => l.length > 2 && !l.startsWith('---'));
-      if (lines.length > 0) {
-        const heading = lines[0].replace(/[^a-zA-Z0-9_\-\s]/g, '').slice(0, 40).trim().replace(/\s+/g, '_');
-        if (heading) manager.renameCustomName = `${heading}.pdf`;
-      }
+      const stem = toFileNameStem(await pdfEngine.detectDocumentTitle(manager.uploadedFiles[0].bytes), '');
+      if (stem) manager.renameCustomName = `${stem}.pdf`;
     } catch (e) {
       console.warn('Auto heading detection failed:', e);
     }
@@ -445,7 +462,7 @@ export async function unpackOrganizePages(manager) {
         thumbnailUrl: canvas.toDataURL('image/jpeg', 0.85)
       });
     }
-    pdfDoc.destroy();
+    await releasePdfDoc(pdfDoc);
   } catch (err) {
     console.warn('Failed unpacking pages for organize:', err);
   }

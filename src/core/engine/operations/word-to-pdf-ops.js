@@ -241,8 +241,9 @@ export class WordToPdfOps {
       italicFont = await pdfDoc.embedFont(StandardFonts.HelveticaOblique);
     }
 
-    const pageW = 595.28;
-    const pageH = 841.89;
+    // Page size follows the user's choice (A4 by default; also Letter / Legal / A3 / A5)
+    const PAGE_SIZES = { a4: [595.28, 841.89], letter: [612, 792], legal: [612, 1008], a3: [841.89, 1190.55], a5: [419.53, 595.28] };
+    const [pageW, pageH] = PAGE_SIZES[String(options.pageSize || 'a4').toLowerCase()] || PAGE_SIZES.a4;
     const margin = 50;
     const contentW = pageW - margin * 2;
 

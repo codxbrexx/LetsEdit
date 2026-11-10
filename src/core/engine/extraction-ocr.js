@@ -5,6 +5,9 @@
  * and client-side WASM OCR with invisible ISO 32000-1 vector text layer injection.
  */
 
+import { parsePageRange } from '../../utils/page-range.js';
+import { extractPagesFromBytes, extractLinesFromDoc, formatPagesAsText, detectTitleFromLines } from './text-extract.js';
+import { ownedBytes } from '../../utils/pdfjs-helpers.js';
 import { PDFDocument, PDFName, PDFArray, PDFRawStream, PDFStream, StandardFonts, rgb } from 'pdf-lib';
 import { uint8ArrayToBase64 } from '../../utils/helpers.js';
 import { decompressStreamBytes, pdfHexToString } from '../pdf-redactor.js';
@@ -59,19 +62,23 @@ export class ExtractionOcrOperations {
   /**
    * Extracts all plain text across all document pages.
    */
+  /** Document title guess (largest text on page 1), '' when there is no text layer. */
+  static async detectTitle(rawBytes) {
+    const pages = await extractPagesFromBytes(rawBytes, { maxPages: 1 });
+    return detectTitleFromLines(pages[0]?.lines || []);
+  }
+
   static async extractDocumentText(rawBytes, pdfDoc = null) {
     if (!rawBytes && !pdfDoc) throw new Error('No PDF loaded');
 
-    // Browser path via PDF.js if available
-    if (pdfDoc) {
-      const fullText = [];
-      for (let p = 1; p <= pdfDoc.numPages; p++) {
-        const page = await pdfDoc.getPage(p);
-        const content = await page.getTextContent();
-        const pageStrings = content.items.map(item => item.str).join(' ');
-        fullText.push(`--- Page ${p} ---\n${pageStrings}\n`);
-      }
-      return fullText.join('\n');
+    // Real extraction through pdf.js (applies each font's ToUnicode map, so Word/Chrome/InDesign files read correctly).
+    // The bytes we were given always win over a document that happens to be open elsewhere in the app.
+    try {
+      if (rawBytes) return formatPagesAsText(await extractPagesFromBytes(rawBytes));
+      return formatPagesAsText(await extractLinesFromDoc(pdfDoc));
+    } catch (err) {
+      if (!rawBytes) throw err;
+      console.warn('pdf.js text extraction failed, using the basic content-stream reader:', err?.message || err);
     }
 
     // Direct content stream parsing path (headless/Node.js safe)
@@ -248,7 +255,7 @@ export class ExtractionOcrOperations {
     if (!pdfDoc && typeof window !== 'undefined') {
       try {
         const pdfjs = await import('pdfjs-dist');
-        const loadTask = pdfjs.getDocument({ data: rawBytes });
+        const loadTask = pdfjs.getDocument({ data: ownedBytes(rawBytes) });
         pdfDoc = await loadTask.promise;
       } catch (err) {
         console.warn('PDF.js initialization for OCR rendering unavailable:', err);
@@ -261,26 +268,7 @@ export class ExtractionOcrOperations {
       tesseract = await ensureTesseractWorker();
     }
 
-    let targetPages = [];
-    if (!options.pageRange || options.pageRange === 'all') {
-      targetPages = Array.from({ length: numPages }, (_, i) => i);
-    } else if (Array.isArray(options.pageRange)) {
-      targetPages = options.pageRange.map(p => p - 1).filter(p => p >= 0 && p < numPages);
-    } else if (typeof options.pageRange === 'string') {
-      const parts = options.pageRange.split(',').map(s => s.trim());
-      for (const part of parts) {
-        if (part.includes('-')) {
-          const [start, end] = part.split('-').map(Number);
-          for (let p = start; p <= end; p++) {
-            if (p >= 1 && p <= numPages) targetPages.push(p - 1);
-          }
-        } else {
-          const p = Number(part);
-          if (p >= 1 && p <= numPages) targetPages.push(p - 1);
-        }
-      }
-    }
-    if (targetPages.length === 0) targetPages = [0];
+    const targetPages = parsePageRange(options.pageRange || 'all', numPages);
 
     const pagesOcr = [];
     const fullTextBlocks = [];

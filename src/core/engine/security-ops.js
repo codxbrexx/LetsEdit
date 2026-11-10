@@ -1,29 +1,23 @@
 /**
  * Security Operations Sub-Module
- * Handles password removal (Sejda Unlock tool) and ISO 32000-1 AES encryption configuration.
+ * Real password removal (Unlock) and AES-256 protection (Protect), both fully client-side.
  */
 
-import { PDFDocument } from 'pdf-lib';
-import { applyPdfEncryption } from '../pdf-crypto.js';
+import { encryptPdfBytes, decryptPdfBytes } from '../pdf-security.js';
 
 export class SecurityOperations {
   /**
-   * Removes password encryption and restrictions from a PDF document (Sejda Unlock tool).
+   * Removes password encryption and restrictions from a PDF.
+   * Throws PdfPasswordError when the password is wrong.
    */
   static async unlockPdf(encryptedBytes, password = '') {
-    const sourceDoc = await PDFDocument.load(encryptedBytes, { ignoreEncryption: true });
-    const finalDoc = await PDFDocument.create();
-    const pageIndices = sourceDoc.getPageIndices();
-    const pages = await finalDoc.copyPages(sourceDoc, pageIndices);
-    pages.forEach(p => finalDoc.addPage(p));
-    finalDoc.context.trailerInfo.Encrypt = undefined;
-    return await finalDoc.save();
+    return decryptPdfBytes(encryptedBytes, password);
   }
 
   /**
-   * Applies AES-256 password protection to a PDF document.
+   * Applies AES-256 password protection and returns the protected bytes.
    */
-  static applyEncryption(doc, userPassword, ownerPassword, permissions) {
-    return applyPdfEncryption(doc, userPassword, ownerPassword, permissions);
+  static async protectPdf(pdfBytes, userPassword, ownerPassword, permissions) {
+    return encryptPdfBytes(pdfBytes, { userPassword, ownerPassword, permissions });
   }
 }

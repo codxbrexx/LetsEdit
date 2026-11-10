@@ -2,6 +2,7 @@
  * Workflow Modals (Mobile QR Download & Cloud Storage Sync)
  */
 
+import { escapeHtml } from '../../utils/pdfjs-helpers.js';
 import { generateQrSvg } from '../../utils/helpers.js';
 import { store } from '../../core/state-store.js';
 import { Toast } from '../toast.js';
@@ -122,10 +123,10 @@ export function openCloudStorageModal(manager, provider = 'gdrive') {
         <div style="margin-bottom: 20px; background: var(--bg-surface); padding: 14px 16px; border-radius: 10px; border: 1px solid var(--border-subtle); display: flex; align-items: center; justify-content: space-between;">
           <div style="display: flex; align-items: center; gap: 10px;">
             <div style="width: 32px; height: 32px; border-radius: 50%; background: ${brandColor}; color: white; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 13px;">
-              ${(user.name || 'U').substring(0, 1).toUpperCase()}
+              ${escapeHtml((user.name || 'U').substring(0, 1).toUpperCase())}
             </div>
             <div>
-              <div style="font-size: 13px; font-weight: 600; color: var(--text-main);">${user.name || 'User'}</div>
+              <div style="font-size: 13px; font-weight: 600; color: var(--text-main);">${escapeHtml(user.name || 'User')}</div>
               <div style="font-size: 11px; color: var(--text-muted);">${user.email || 'user@letsedit.io'}</div>
             </div>
           </div>
@@ -187,7 +188,7 @@ export function openCloudStorageModal(manager, provider = 'gdrive') {
 
         statusBox.innerHTML = `
           <div style="font-weight: 700; margin-bottom: 4px;">Successfully saved to ${providerName}!</div>
-          <div style="font-size: 11.5px; opacity: 0.9; margin-bottom: 8px;">Path: ${uploadRes.folder}/${uploadRes.file?.name || customFilename}</div>
+          <div style="font-size: 11.5px; opacity: 0.9; margin-bottom: 8px;">Path: ${escapeHtml(uploadRes.folder)}/${escapeHtml(uploadRes.file?.name || customFilename)}</div>
           <div style="display: flex; gap: 8px; justify-content: center; margin-top: 6px;">
             <a href="${uploadRes.shareUrl}" target="_blank" rel="noopener noreferrer" class="btn btn-xs btn-outline" style="background: white; text-decoration: none;">View in Cloud</a>
             <button type="button" class="btn btn-xs btn-outline" id="btn-copy-cloud-share" style="background: white;">Copy Share Link</button>

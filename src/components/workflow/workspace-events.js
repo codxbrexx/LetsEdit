@@ -5,6 +5,7 @@
  */
 
 import * as pdfjsLib from 'pdfjs-dist';
+import { releasePdfDoc } from '../../utils/pdfjs-helpers.js';
 import { Toast } from '../toast.js';
 import { PageOperations } from '../../core/engine/page-ops.js';
 import { pdfEngine } from '../../core/pdf-engine.js';
@@ -454,7 +455,7 @@ export function bindWorkspaceEvents(manager) {
         await page.render({ canvasContext: ctx, viewport }).promise;
 
         const detected = PageOperations.detectDeskewAngle(canvas);
-        pdfDoc.destroy();
+        await releasePdfDoc(pdfDoc);
 
         updateDeskewUI(detected);
         Toast.success(`Auto-detected tilt: ${detected > 0 ? `+${detected}` : detected}°. Correction applied!`);
