@@ -137,20 +137,11 @@ export async function handlePdfRequest(req, res, pathname, method) {
         return true;
       }
       const bytes = Buffer.from(body.pdfBase64, 'base64');
-      const doc = await PDFDocument.load(bytes);
-      const rot = parseInt(body.degrees, 10) || 90;
-      const count = doc.getPageCount();
-
-      for (let i = 0; i < count; i++) {
-        const page = doc.getPage(i);
-        const currentRot = page.getRotation().angle;
-        page.setRotation(degrees((currentRot + rot) % 360));
-      }
-
-      const outBytes = await doc.save();
+      const rot = Number(body.degrees ?? 90);
+      const { bytes: outBytes, pageCount } = await PageOperations.rotatePdf(bytes, rot, body.pageRange);
       sendJson(res, 200, {
         pdfBase64: Buffer.from(outBytes).toString('base64'),
-        pageCount: count,
+        pageCount,
         rotationApplied: rot
       });
       return true;

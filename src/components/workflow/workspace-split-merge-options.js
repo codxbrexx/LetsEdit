@@ -7,6 +7,7 @@
  *   Split by Bookmarks, and Split by Text / Keyword / Invoice Change with dynamic patterns.
  */
 
+import { escapeHtml } from '../../utils/pdfjs-helpers.js';
 import { parsePageGroups } from '../../utils/page-range.js';
 
 export function renderAdvancedMergeOptionsHtml(manager) {
@@ -60,11 +61,11 @@ export function renderAdvancedMergeOptionsHtml(manager) {
           <div style="background: var(--bg-card); padding: 10px 12px; border-radius: 8px; border: 1px solid var(--border-subtle); display: flex; flex-direction: column; gap: 8px;">
             <div>
               <label style="font-size: 11px; font-weight: 600; color: var(--text-muted); display: block; margin-bottom: 3px;">Cover Title</label>
-              <input type="text" id="merge-cover-title" class="input-sm" style="width: 100%; padding: 6px 10px; border-radius: 6px; border: 1px solid var(--border-subtle); font-size: 12px;" value="${manager.mergeCoverTitle || 'Combined Document Package'}" />
+              <input type="text" id="merge-cover-title" class="input-sm" style="width: 100%; padding: 6px 10px; border-radius: 6px; border: 1px solid var(--border-subtle); font-size: 12px;" value="${escapeHtml(manager.mergeCoverTitle ?? 'Combined Document Package')}" />
             </div>
             <div>
               <label style="font-size: 11px; font-weight: 600; color: var(--text-muted); display: block; margin-bottom: 3px;">Subtitle / Notes</label>
-              <input type="text" id="merge-cover-sub" class="input-sm" style="width: 100%; padding: 6px 10px; border-radius: 6px; border: 1px solid var(--border-subtle); font-size: 12px;" value="${manager.mergeCoverSub || 'Compiled with LetsEdit PDF Studio'}" />
+              <input type="text" id="merge-cover-sub" class="input-sm" style="width: 100%; padding: 6px 10px; border-radius: 6px; border: 1px solid var(--border-subtle); font-size: 12px;" value="${escapeHtml(manager.mergeCoverSub ?? 'Compiled with LetsEdit PDF Studio')}" />
             </div>
           </div>
         ` : ''}
@@ -108,7 +109,7 @@ export function renderAdvancedSplitOptionsHtml(manager) {
       ${mode === 'ranges' ? `
         <div style="margin-top: 6px;">
           <label style="font-size: 12px; font-weight: 600; color: var(--text-main); display: block; margin-bottom: 4px;">Page Ranges</label>
-          <input type="text" id="split-range-input" class="input-sm" style="width: 100%; padding: 8px 12px; border-radius: 6px; border: 1px solid var(--border-subtle); background: var(--bg-card); color: var(--text-main);" value="${manager.splitRange || '1'}" placeholder="e.g. 1-2, 3-5" />
+          <input type="text" id="split-range-input" class="input-sm" style="width: 100%; padding: 8px 12px; border-radius: 6px; border: 1px solid var(--border-subtle); background: var(--bg-card); color: var(--text-main);" value="${escapeHtml(manager.splitRange ?? '1')}" placeholder="e.g. 1-2, 3-5" />
           <span style="font-size: 11px; color: var(--text-muted); display: block; margin-top: 4px;">
             Each comma-separated range becomes its own PDF. Example: <code>1-${Math.min(2, pageCount)}, ${Math.min(3, pageCount)}-${pageCount}</code>. Use <code>5-</code> for "page 5 to the end".
           </span>
@@ -120,19 +121,28 @@ export function renderAdvancedSplitOptionsHtml(manager) {
         </div>
       ` : mode === 'size' ? `
         <div style="margin-top: 6px;">
-          <label style="font-size: 12px; font-weight: 600; color: var(--text-main); display: block; margin-bottom: 4px;">Maximum Target Size (MB)</label>
+          <label style="font-size: 12px; font-weight: 600; color: var(--text-main); display: block; margin-bottom: 4px;">Maximum file size</label>
           <div style="display: flex; gap: 8px; align-items: center;">
-            <input type="number" id="split-size-input" class="input-sm" style="width: 90px; padding: 8px 12px; border-radius: 6px; border: 1px solid var(--border-subtle); background: var(--bg-card); color: var(--text-main);" value="${Math.round((manager.splitMaxBytes || 5242880) / (1024 * 1024)) || 5}" min="1" max="500" />
-            <span style="font-size: 13px; font-weight: 600; color: var(--text-main);">MB per file</span>
+            <input type="number" id="split-size-input" aria-label="Maximum file size" class="input-sm"
+              style="width: 90px" value="${manager.splitSizeValue}" min="0.001" step="any" />
+            <select id="split-size-unit" aria-label="Size unit" class="input-sm">
+              <option value="MB" ${manager.splitSizeUnit === 'MB' ? 'selected' : ''}>MB</option>
+              <option value="KB" ${manager.splitSizeUnit === 'KB' ? 'selected' : ''}>KB</option>
+            </select>
           </div>
           <span style="font-size: 11px; color: var(--text-muted); display: block; margin-top: 6px;">
-            Subdivides the PDF into parts so that each generated document is below your target file size.
+            Every output PDF must fit this limit. If one page is too large, increase the limit.
           </span>
         </div>
       ` : mode === 'bookmarks' ? `
-        <div style="background: var(--bg-surface); padding: 10px 12px; border-radius: 8px; border: 1px solid var(--border-subtle); font-size: 12px; color: var(--text-muted); margin-top: 6px;">
-          Detects the PDF's Table of Contents outline bookmarks and automatically extracts chapters/sections into individual PDF files.
-        </div>
+        <label for="split-bookmark-level">Bookmark level</label>
+        <input id="split-bookmark-level" class="input-sm" type="number" min="1" step="1" value="${manager.splitBookmarkOptions.level}" style="width: 5em" />
+        <label for="split-bookmark-filter" style="display: block; margin-top: 8px">Bookmark title contains</label>
+        <input id="split-bookmark-filter" class="input-sm" type="text" value="${escapeHtml(manager.splitBookmarkOptions.contains)}" placeholder="e.g. Chapter" />
+        <label style="display: block; margin-top: 8px">
+          <input id="split-bookmark-extra" type="checkbox" ${manager.splitBookmarkOptions.includeExtraPage ? 'checked' : ''} />
+          Include the first page of the next section
+        </label>
       ` : `
         <!-- Split by Text / Invoice Change -->
         <div style="display: flex; flex-direction: column; gap: 10px; margin-top: 6px;">
@@ -140,7 +150,7 @@ export function renderAdvancedSplitOptionsHtml(manager) {
             <label style="font-size: 12px; font-weight: 600; color: var(--text-main); display: block; margin-bottom: 4px;">
               Keyword or Regex Pattern
             </label>
-            <input type="text" id="split-text-keyword" class="input-sm" style="width: 100%; padding: 8px 12px; border-radius: 6px; border: 1px solid var(--border-subtle); background: var(--bg-card); color: var(--text-main);" value="${manager.splitTextKeyword || 'Invoice'}" placeholder="e.g. Invoice, Chapter, INV-\\d+" />
+            <input type="text" id="split-text-keyword" class="input-sm" style="width: 100%; padding: 8px 12px; border-radius: 6px; border: 1px solid var(--border-subtle); background: var(--bg-card); color: var(--text-main);" value="${escapeHtml(manager.splitTextKeyword ?? 'Invoice')}" placeholder="e.g. Invoice, Chapter, INV-\\d+" />
             <span style="font-size: 11px; color: var(--text-muted); display: block; margin-top: 4px;">
               Regex capture groups supported: <code>Invoice\\s*#?\\s*(\\w+)</code>
             </span>
@@ -167,7 +177,7 @@ export function renderAdvancedSplitOptionsHtml(manager) {
             <label style="font-size: 12px; font-weight: 600; color: var(--text-main); display: block; margin-bottom: 4px;">
               Filename Pattern
             </label>
-            <input type="text" id="split-text-pattern" class="input-sm" style="width: 100%; padding: 8px 12px; border-radius: 6px; border: 1px solid var(--border-subtle); background: var(--bg-card); color: var(--text-main); font-family: monospace; font-size: 11.5px;" value="${manager.splitTextPattern || '[text]_[n].pdf'}" />
+            <input type="text" id="split-text-pattern" class="input-sm" style="width: 100%; padding: 8px 12px; border-radius: 6px; border: 1px solid var(--border-subtle); background: var(--bg-card); color: var(--text-main); font-family: monospace; font-size: 11.5px;" value="${escapeHtml(manager.splitTextPattern ?? '[text]_[n].pdf')}" />
             <div style="display: flex; gap: 4px; margin-top: 4px; flex-wrap: wrap;">
               <span class="badge-chip token-chip" data-token="[text]" style="cursor: pointer; font-size: 10.5px; padding: 1px 6px; background: rgba(37,99,235,0.1); color: #2563eb; border-radius: 4px;">+ [text]</span>
               <span class="badge-chip token-chip" data-token="[n]" style="cursor: pointer; font-size: 10.5px; padding: 1px 6px; background: rgba(37,99,235,0.1); color: #2563eb; border-radius: 4px;">+ [n]</span>
@@ -244,7 +254,14 @@ export function bindSplitMergeEvents(manager) {
     const check = () => {
       let msg = null;
       let groups = 0;
-      try { groups = parsePageGroups(manager.splitRange, total).length; } catch (err) { msg = err.message; }
+      try {
+        if (!manager.splitRange.trim()) throw new Error('Enter at least one page range.');
+        const parsed = parsePageGroups(manager.splitRange, total);
+        if (parsed.some(group => !group.pages.length)) throw new Error('One of the selected ranges contains no pages.');
+        groups = parsed.length;
+      } catch (err) {
+        msg = err.message;
+      }
       if (status) {
         status.style.color = msg ? '#dc2626' : 'var(--text-muted)';
         status.textContent = msg || `${groups} file${groups === 1 ? '' : 's'} will be created`;
@@ -259,13 +276,33 @@ export function bindSplitMergeEvents(manager) {
     check();
   }
 
-  // Split size input
   const splitSizeInp = container.querySelector('#split-size-input');
   if (splitSizeInp) {
-    splitSizeInp.oninput = (e) => {
-      const mb = parseInt(e.target.value, 10) || 5;
-      manager.splitMaxBytes = mb * 1024 * 1024;
+    const unit = container.querySelector('#split-size-unit');
+    const execute = container.querySelector('#btn-workspace-execute');
+    const update = () => {
+      manager.splitSizeValue = splitSizeInp.value;
+      manager.splitSizeUnit = unit.value;
+      const multiplier = unit.value === 'KB' ? 1024 : 1024 * 1024;
+      manager.splitMaxBytes = Math.floor(splitSizeInp.valueAsNumber * multiplier);
+      if (execute) execute.disabled = !Number.isSafeInteger(manager.splitMaxBytes) || manager.splitMaxBytes < 1;
     };
+    splitSizeInp.oninput = update;
+    unit.onchange = update;
+    update();
+  }
+
+  const level = container.querySelector('#split-bookmark-level');
+  if (level) {
+    const filter = container.querySelector('#split-bookmark-filter');
+    const extra = container.querySelector('#split-bookmark-extra');
+    const execute = container.querySelector('#btn-workspace-execute');
+    level.oninput = () => {
+      manager.splitBookmarkOptions.level = level.valueAsNumber;
+      if (execute) execute.disabled = !level.validity.valid || !level.value;
+    };
+    filter.oninput = () => { manager.splitBookmarkOptions.contains = filter.value; };
+    extra.onchange = () => { manager.splitBookmarkOptions.includeExtraPage = extra.checked; };
   }
 
   // Split text keyword input

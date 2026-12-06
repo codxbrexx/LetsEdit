@@ -278,14 +278,14 @@ export const WORKFLOW_TOOLS_CONFIG = {
   'alternate-mix': {
     id: 'alternate-mix',
     title: 'Alternate & Mix PDF',
-    subtitle: 'Interleave pages from two documents (e.g. odd and even scanner feeder batches).',
+    subtitle: 'Interleave pages from two or more PDFs, including front and back scans.',
     icon: `<svg width="28" height="28" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24"><polyline points="16 3 21 3 21 8"></polyline><line x1="4" y1="20" x2="21" y2="3"></line><polyline points="21 16 21 21 16 21"></polyline><line x1="15" y1="15" x2="21" y2="21"></line><line x1="4" y1="4" x2="9" y2="9"></line></svg>`,
     color: '#0891b2',
     accept: '.pdf,application/pdf',
     multiple: true,
-    buttonText: 'Select 2 PDF files to Interleave',
-    dropText: 'or drop 2 PDFs here',
-    badge: 'Select 2 files'
+    buttonText: 'Select PDF files',
+    dropText: 'or drop two or more PDFs here',
+    badge: 'Two or more PDFs'
   },
   'pdf-to-word': {
     id: 'pdf-to-word',
