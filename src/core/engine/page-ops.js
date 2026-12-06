@@ -62,6 +62,7 @@ export class PageOperations {
   static splitByText(...args) { return SplitOps.splitByText(...args); }
   static splitEveryN(...args) { return SplitOps.splitEveryN(...args); }
   static splitInHalf(...args) { return SplitOps.splitInHalf(...args); }
+  static mixDocuments(...args) { return SplitOps.mixDocuments(...args); }
   static alternateMix(...args) { return SplitOps.alternateMix(...args); }
 
   // Geometry & Imposition
@@ -78,6 +79,7 @@ export class PageOperations {
   static detectDeskewAngle(...args) { return GeometryOps.detectDeskewAngle(...args); }
   static detectSkewAngleFromPixels(...args) { return DeskewOps.detectSkewAngleFromPixels(...args); }
   static createSampleSkewedPdf(...args) { return DeskewOps.createSampleSkewedPdf(...args); }
+  static rotatePdf(...args) { return GeometryOps.rotatePdf(...args); }
   static cropPdf(...args) { return GeometryOps.cropPdf(...args); }
   static detectWhitespaceCrop(...args) { return GeometryOps.detectWhitespaceCrop(...args); }
 

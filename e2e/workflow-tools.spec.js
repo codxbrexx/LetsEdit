@@ -135,6 +135,16 @@ test.describe('Workflow tools (real output checks)', () => {
     expect(doc.getPages().map((p) => p.getRotation().angle)).toEqual([90, 90, 90]);
   });
 
+  test('Rotate PDF exports the cumulative preview rotation for selected pages', async ({ page }) => {
+    const out = await runTool(page, '/rotate_pdf', plain, async (p) => {
+      await p.click('#btn-batch-rotate-right');
+      await p.click('#btn-batch-rotate-right');
+      await p.fill('#rotate-page-range', '2');
+    });
+    const doc = await PDFDocument.load(fs.readFileSync(out));
+    expect(doc.getPages().map(p => p.getRotation().angle)).toEqual([0, 180, 0]);
+  });
+
   test('Merge PDF combines two documents', async ({ page }) => {
     const two = await plainPdf(2);
     const out = await runTool(page, '/merge_pdf', [plain, two]);

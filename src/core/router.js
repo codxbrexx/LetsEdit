@@ -67,6 +67,30 @@ export const ROUTE_DEFINITIONS = [
     description: "Separate one page or a whole set for easy conversion into independent PDF files."
   },
   {
+    path: '/split-pdf-by-size',
+    toolId: 'split',
+    splitMode: 'size',
+    aliases: [],
+    title: 'Split PDF by Size — LetsEdit',
+    description: 'Split a PDF into files under a selected size limit.'
+  },
+  {
+    path: '/split-pdf-by-outline',
+    toolId: 'split',
+    splitMode: 'bookmarks',
+    aliases: ['/split-pdf-by-bookmarks'],
+    title: 'Split PDF by Bookmarks — LetsEdit',
+    description: 'Extract PDF sections based on bookmark levels and titles.'
+  },
+  {
+    path: '/split-pdf-by-text',
+    toolId: 'split',
+    splitMode: 'text',
+    aliases: [],
+    title: 'Split PDF by Text — LetsEdit',
+    description: 'Start a new PDF when text appears or a matched value changes.'
+  },
+  {
     path: '/compress_pdf',
     toolId: 'compress',
     aliases: ['/compress', '/compress-pdf', '/reduce_pdf', '/optimize_pdf'],
@@ -230,7 +254,7 @@ export const ROUTE_DEFINITIONS = [
   {
     path: '/split_half_pdf',
     toolId: 'split-half',
-    aliases: ['/split-half', '/split-half-pdf', '/split_in_half'],
+    aliases: ['/split-half', '/split-half-pdf', '/split_in_half', '/split-pdf-down-the-middle'],
     title: "Split PDF Down the Middle. Bisect book scans — LetsEdit",
     description: "Bisect two-page book scans vertically or horizontally."
   },

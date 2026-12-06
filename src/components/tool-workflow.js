@@ -61,7 +61,9 @@ export class ToolWorkflowManager {
     this.splitRange = '1-2';
     this.extractRange = '1';
     this.annotGroups = ['markup', 'comments', 'drawings', 'stamps'];
-    this.splitMaxBytes = 5242880; // 5 MB
+    this.splitMaxBytes = 5242880;
+    this.splitSizeValue = 5;
+    this.splitSizeUnit = 'MB';
     this.splitEveryN = 2;
     this.imageDpi = '150';
     this.imageFormat = 'image/jpeg';
@@ -75,7 +77,6 @@ export class ToolWorkflowManager {
     this.protectConfirmPassword = '';
     this.allowPrinting = true;
     this.allowCopying = true;
-    this.rotateDegrees = 90;
     this.cropTop = 0;
     this.cropRight = 0;
     this.cropBottom = 0;
@@ -94,7 +95,9 @@ export class ToolWorkflowManager {
     this.batesColor = '#1e293b';
     this.nupCount = 2;
     this.splitHalfDirection = 'vertical';
-    this.alternateReverseB = false;
+    this.splitHalfPercent = 50;
+    this.splitHalfExclude = '';
+    this.splitHalfRightToLeft = false;
     this.flipDirection = 'horizontal';
     this.grayscalePreviewActive = true;
     this.extractedTextPreview = '';
@@ -155,9 +158,12 @@ export class ToolWorkflowManager {
     document.body.appendChild(this.container);
   }
 
-  openTool(toolKey, { updateUrl = true } = {}) {
+  openTool(toolKey, { updateUrl = true, splitMode = 'ranges' } = {}) {
     const config = WORKFLOW_TOOLS_CONFIG[toolKey] || WORKFLOW_TOOLS_CONFIG.merge;
     this.activeTool = config;
+    this.splitMode = splitMode;
+    this.splitBookmarkOptions = { level: 1, contains: '', includeExtraPage: false };
+    this.rotateRange = '';
     this.uploadedFiles = [];
     this.processedBlob = null;
     this.stage = 'upload';
@@ -178,7 +184,9 @@ export class ToolWorkflowManager {
     this.batesColor = '#1e293b';
     this.nupCount = 2;
     this.splitHalfDirection = 'vertical';
-    this.alternateReverseB = false;
+    this.splitHalfPercent = 50;
+    this.splitHalfExclude = '';
+    this.splitHalfRightToLeft = false;
 
     document.body.classList.remove('show-landing', 'show-studio');
     document.body.classList.add('show-tool-workflow');

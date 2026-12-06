@@ -183,7 +183,7 @@ class App {
         recipientSignPage.mount(rc);
       } else if (route.toolId) {
         setView('show-tool-workflow');
-        toolWorkflow.openTool(route.toolId, { updateUrl: false });
+        toolWorkflow.openTool(route.toolId, { updateUrl: false, splitMode: route.splitMode });
       }
     });
 

@@ -2,6 +2,7 @@
  * Tool Workspace Options HTML Templates & Helpers
  */
 
+import { escapeHtml } from '../../utils/pdfjs-helpers.js';
 import { renderFormFillerOptionsHtml } from './workspace-form-options.js';
 import { renderRepairDiagnosticOptionsHtml } from './repair-diagnostic-view.js';
 import { renderAdvancedMergeOptionsHtml, renderAdvancedSplitOptionsHtml } from './workspace-split-merge-options.js';
@@ -290,7 +291,7 @@ import { renderAnnotationsOptionsHtml } from './workspace-annotations-options.js
     if (id === 'rotate') {
       return `
         <div class="workflow-options-group">
-          <label class="workflow-options-label">Batch Rotate All Pages</label>
+          <label class="workflow-options-label">Rotation</label>
           <div style="display: flex; flex-direction: column; gap: 8px;">
             <button type="button" class="btn btn-outline" id="btn-batch-rotate-right" style="width: 100%; justify-content: center; gap: 8px;">
               <svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67"></path></svg>
@@ -305,6 +306,9 @@ import { renderAnnotationsOptionsHtml } from './workspace-annotations-options.js
               <span>Rotate 180° Upside Down</span>
             </button>
           </div>
+          <label for="rotate-page-range" style="display: block; margin-top: 8px">Page range</label>
+          <input id="rotate-page-range" class="input-sm" type="text" placeholder="All pages" value="${escapeHtml(instance.rotateRange)}" />
+          <p>Enter a range such as 2-4, 7. Each file defaults to 90° clockwise until you choose a rotation.</p>
         </div>
       `;
     }
@@ -522,8 +526,16 @@ import { renderAnnotationsOptionsHtml } from './workspace-annotations-options.js
             </button>
           </div>
           <div style="font-size: 12px; color: var(--text-muted); line-height: 1.5; background: var(--bg-surface); padding: 10px 12px; border-radius: 6px; border: 1px solid var(--border-subtle);">
-            Slices each page into two independent, sequential pages. Double-page book scans will become normal reading order pages.
+            Each page is split in the same position. Use excluded pages for covers and single-page scans.
           </div>
+          <label for="split-half-percent">Split position <output id="split-half-percent-label">${instance.splitHalfPercent}%</output></label>
+          <input id="split-half-percent" type="range" min="1" max="99" value="${instance.splitHalfPercent}" style="width: 100%" />
+          <label for="split-half-exclude">Exclude pages</label>
+          <input id="split-half-exclude" class="input-sm" type="text" value="${escapeHtml(instance.splitHalfExclude)}" placeholder="e.g. 1, 8-10" />
+          ${instance.splitHalfDirection === 'vertical' ? `<label style="display: block">
+            <input id="split-half-rtl" type="checkbox" ${instance.splitHalfRightToLeft ? 'checked' : ''} />
+            Right-to-left reading order
+          </label>` : ''}
         </div>
       `;
     }
@@ -531,14 +543,23 @@ import { renderAnnotationsOptionsHtml } from './workspace-annotations-options.js
     if (id === 'alternate-mix') {
       return `
         <div class="workflow-options-group">
-          <label class="workflow-options-label">Interleaving Order</label>
-          <label style="display: flex; align-items: flex-start; gap: 10px; font-size: 13px; color: var(--text-main); cursor: pointer; user-select: none; margin-bottom: 12px;">
-            <input type="checkbox" id="workflow-alternate-reverse" ${instance.alternateReverseB ? 'checked' : ''} style="margin-top: 2px;" />
-            <span>Reverse order of Document B<br/><small style="color: var(--text-muted); font-size: 11px;">Tick this when the back sides were scanned last-page-first (duplex scanner runs)</small></span>
-          </label>
-          <div style="font-size: 12px; color: var(--text-muted); line-height: 1.5; background: var(--bg-surface); padding: 10px 12px; border-radius: 6px; border: 1px solid var(--border-subtle);">
-            Mixes Doc A (odd: 1, 3, 5...) and Doc B (even: 2, 4, 6...) into a single properly ordered document.
-          </div>
+          <h3 class="workflow-options-label">Interleaving order</h3>
+          <p>Take pages from each file in the order shown, then repeat until all pages are included.</p>
+          ${instance.uploadedFiles.map((file, index) => `
+            <fieldset style="margin-block: 8px; min-width: 0; overflow-wrap: anywhere">
+              <legend>${escapeHtml(file.name)}</legend>
+              <label>
+                <input type="checkbox" ${index === 1 ? 'id="workflow-alternate-reverse"' : ''}
+                  data-mix-reverse="${index}" ${file.mixReverse ? 'checked' : ''} />
+                Reverse page order
+              </label>
+              <label style="display: block">
+                Pages per turn
+                <input class="input-sm" type="number" min="1" step="1" value="${file.mixStep ?? 1}"
+                  data-mix-step="${index}" style="width: 5em" />
+              </label>
+            </fieldset>
+          `).join('')}
         </div>
       `;
     }

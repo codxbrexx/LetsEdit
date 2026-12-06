@@ -1,5 +1,6 @@
 import { test, expect } from '@playwright/test';
-import { PDFDocument, PDFName } from 'pdf-lib';
+import JSZip from 'jszip';
+import { PDFDocument, PDFName, degrees } from 'pdf-lib';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -164,6 +165,82 @@ test.describe('Other tools', () => {
     expect(marks(plain.file)).toBe('X1,Y1,X2,Y2,X3,Y3');
     const reversed = await runTool(page, '/alternate_mix_pdf', [X3, Y3], async (p) => { await p.check('#workflow-alternate-reverse'); });
     expect(marks(reversed.file)).toBe('X1,Y3,X2,Y2,X3,Y1');
+  });
+
+  test('mixes three files with per-file turns and reverse order', async ({ page }) => {
+    test.skip(!hasPoppler, 'poppler-utils not installed');
+    const { file } = await runTool(page, '/alternate_mix_pdf', [X3, Y3, PAGES6], async (p) => {
+      await p.fill('[data-mix-step="1"]', '2');
+      await p.check('#workflow-alternate-reverse');
+    });
+    expect(marks(file)).toBe('X1,Y3,Y2,1,X2,Y1,2,X3,3,4,5,6');
+  });
+
+  test('merges with the rotation shown on the file cards', async ({ page }) => {
+    const { file } = await runTool(page, '/merge_pdf', [X3, Y3], (p) => p.click('[data-rot-idx="0"]'));
+    const doc = await PDFDocument.load(fs.readFileSync(file));
+    expect(doc.getPages().map(p => p.getRotation().angle)).toEqual([90, 90, 90, 0, 0, 0]);
+  });
+
+  test('splits the visible area of a rotated scan and keeps excluded pages whole', async ({ page }) => {
+    const doc = await PDFDocument.create();
+    const scan = doc.addPage([400, 600]);
+    scan.setCropBox(10, 100, 300, 480);
+    scan.setRotation(degrees(90));
+    doc.addPage([110, 200]);
+    const { file } = await runTool(page, '/split_half_pdf', {
+      name: 'book.pdf', mimeType: 'application/pdf', buffer: Buffer.from(await doc.save())
+    }, async (p) => {
+      const position = p.locator('#split-half-percent');
+      await position.focus();
+      await position.press('Home');
+      for (let i = 0; i < 24; i++) await position.press('ArrowRight');
+      await expect(p.locator('#split-half-percent-label')).toHaveText('25%');
+      await p.fill('#split-half-exclude', '2');
+      await p.check('#split-half-rtl');
+    });
+    const output = await PDFDocument.load(fs.readFileSync(file));
+    expect(output.getPages().map(p => p.getMediaBox())).toEqual([
+      { x: 10, y: 220, width: 300, height: 360 },
+      { x: 10, y: 100, width: 300, height: 120 },
+      { x: 0, y: 0, width: 110, height: 200 }
+    ]);
+  });
+
+  test('Organize copies a page and can rotate the copy independently', async ({ page }) => {
+    test.skip(!hasPoppler, 'poppler-utils not installed');
+    const { file } = await runTool(page, '/organize_pdf', X3, async (p) => {
+      await p.click('[data-duplicate-page="1"]');
+      await expect(p.locator('.organize-page-card')).toHaveCount(4);
+      await p.click('[data-rot-page="2"]');
+    });
+    expect(marks(file)).toBe('X1,X2,X2,X3');
+    const output = await PDFDocument.load(fs.readFileSync(file));
+    expect(output.getPages().map(p => p.getRotation().angle)).toEqual([0, 0, 90, 0]);
+  });
+
+  test('Split by Size route selects the size tool and honors a KB limit', async ({ page }) => {
+    const { file } = await runTool(page, '/split-pdf-by-size', PAGES6, async (p) => {
+      await expect(p.locator('#btn-workspace-execute')).toContainText('Split by Size');
+      await p.selectOption('#split-size-unit', 'KB');
+      await p.fill('#split-size-input', '1.4');
+    });
+    const zip = await JSZip.loadAsync(fs.readFileSync(file));
+    const files = await Promise.all(Object.values(zip.files).map(entry => entry.async('uint8array')));
+    expect(files.length).toBeGreaterThan(1);
+    expect(files.every(bytes => bytes.length <= Math.floor(1.4 * 1024))).toBeTruthy();
+    const parts = await Promise.all(files.map(bytes => PDFDocument.load(bytes)));
+    expect(parts.reduce((sum, part) => sum + part.getPageCount(), 0)).toBe(6);
+  });
+
+  test('Split by Bookmarks route filters chapters and makes separate output PDFs', async ({ page }) => {
+    const merged = await runTool(page, '/merge_pdf', [X3, Y3]);
+    const { file } = await runTool(page, '/split-pdf-by-outline', merged.file, async (p) => {
+      await expect(p.locator('#btn-workspace-execute')).toContainText('Split by Bookmarks');
+      await p.fill('#split-bookmark-filter', 'Y3');
+    });
+    const output = await JSZip.loadAsync(fs.readFileSync(file));
+    expect(Object.keys(output.files)).toEqual(['00_Introduction.pdf', '01_y3.pdf']);
   });
 
   test('Header & Footer starts neutral, and macro presets do not break the page', async ({ page }) => {
