@@ -318,7 +318,6 @@ export async function handleIncomingFiles(manager, files) {
         size: bytes.byteLength || f.size,
         type: f.type || 'application/pdf',
         bytes: bytes,
-        rotation: 0,
         pageCount: 1,
         thumbnailUrl: null
       };

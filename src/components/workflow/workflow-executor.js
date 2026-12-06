@@ -12,7 +12,7 @@ import { defaultHeaderFooterConfig } from './workspace-header-footer-options.js'
 import { enhanceDocumentImage } from '../../core/engine/image-enhance.js';
 import { escapeHtml } from '../../utils/pdfjs-helpers.js';
 import * as pdfjsLib from 'pdfjs-dist';
-import { PDFDocument, PDFName, degrees, StandardFonts, rgb } from 'pdf-lib';
+import { PDFDocument, PDFName, StandardFonts, rgb } from 'pdf-lib';
 import JSZip from 'jszip';
 import { pdfEngine } from '../../core/pdf-engine.js';
 import { PageOperations } from '../../core/engine/page-ops.js';
@@ -86,15 +86,7 @@ export async function processSingleDocument(manager, tool, file) {
       blob: new Blob([encBytes], { type: 'application/pdf' })
     };
   } else if (id === 'rotate') {
-    const srcDoc = await PDFDocument.load(primary.bytes);
-    const totalPages = srcDoc.getPageCount();
-    const rot = parseInt(manager.rotateDegrees, 10) || 90;
-    for (let i = 0; i < totalPages; i++) {
-      const page = srcDoc.getPage(i);
-      const curRot = page.getRotation().angle;
-      page.setRotation(degrees((curRot + rot) % 360));
-    }
-    const rotBytes = await srcDoc.save();
+    const { bytes: rotBytes } = await PageOperations.rotatePdf(primary.bytes, primary.rotation ?? 90, manager.rotateRange);
     return {
       name: `Rotated_${primary.name}`,
       bytes: rotBytes,
@@ -222,7 +214,11 @@ export async function processSingleDocument(manager, tool, file) {
       nupReport: nupBytes.report
     };
   } else if (id === 'split-half') {
-    const halvedBytes = await PageOperations.splitInHalf(primary.bytes, manager.splitHalfDirection);
+    const halvedBytes = await PageOperations.splitInHalf(primary.bytes, manager.splitHalfDirection, {
+      fraction: manager.splitHalfPercent / 100,
+      excludePages: manager.splitHalfExclude,
+      rightToLeft: manager.splitHalfRightToLeft
+    });
     return {
       name: `Halved_${primary.name}`,
       bytes: halvedBytes,
@@ -706,7 +702,7 @@ export async function executeAction(manager) {
         });
       }
 
-      const fileItems = manager.uploadedFiles.map(f => ({ bytes: f.bytes, name: f.name }));
+      const fileItems = manager.uploadedFiles.map(f => ({ bytes: f.bytes, name: f.name, rotation: f.rotation }));
       const mergedBytes = await PageOperations.mergePdfAdvanced(fileItems, {
         generateToc: manager.mergeGenerateToc,
         tocTitle: manager.mergeTocTitle || 'Table of Contents',
@@ -742,11 +738,11 @@ export async function executeAction(manager) {
       } else if (manager.splitMode === 'size') {
         splits = await PageOperations.splitBySize(primary.bytes, manager.splitMaxBytes);
       } else if (manager.splitMode === 'bookmarks') {
-        splits = await PageOperations.splitByBookmarks(primary.bytes);
+        splits = await PageOperations.splitByBookmarks(primary.bytes, manager.splitBookmarkOptions);
       } else if (manager.splitMode === 'all') {
         splits = await PageOperations.splitPdf(primary.bytes, 'all');
       } else {
-        splits = await PageOperations.splitPdf(primary.bytes, manager.splitRange || 'all');
+        splits = await PageOperations.splitPdf(primary.bytes, manager.splitRange ?? '1');
       }
 
       if (splits.length === 1) {
@@ -891,9 +887,12 @@ export async function executeAction(manager) {
         }
         return;
       }
-      const mixedBytes = await PageOperations.alternateMix(manager.uploadedFiles[0].bytes, manager.uploadedFiles[1].bytes, {
-        reverseB: manager.alternateReverseB
-      });
+      const mixedBytes = await PageOperations.mixDocuments(manager.uploadedFiles.map(file => ({
+        bytes: file.bytes,
+        rotation: file.rotation,
+        reverse: file.mixReverse,
+        step: file.mixStep
+      })));
       manager.processedBlob = new Blob([mixedBytes], { type: 'application/pdf' });
       manager.processedFilename = `Mixed_${manager.uploadedFiles[0].name}`;
     } else if (t.id === 'scan') {

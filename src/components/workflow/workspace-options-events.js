@@ -70,6 +70,15 @@ export function bindWorkspaceOptionsEvents(manager) {
     };
   });
 
+  manager.container.querySelectorAll('[data-duplicate-page]').forEach(button => {
+    button.onclick = () => {
+      const index = Number(button.dataset.duplicatePage);
+      manager.organizePages.splice(index + 1, 0, { ...manager.organizePages[index] });
+      manager.render();
+      manager.container.querySelector(`[data-duplicate-page="${index + 1}"]`)?.focus();
+    };
+  });
+
   // Organize single page delete
   manager.container.querySelectorAll('[data-del-page]').forEach(btn => {
     btn.onclick = (e) => {
@@ -241,13 +250,30 @@ export function bindWorkspaceOptionsEvents(manager) {
     };
   });
 
-  // Alternate & Mix controls
-  const altReverseCheck = manager.container.querySelector('#workflow-alternate-reverse');
-  if (altReverseCheck) {
-    altReverseCheck.onchange = (e) => {
-      manager.alternateReverseB = e.target.checked;
+  const splitPosition = manager.container.querySelector('#split-half-percent');
+  if (splitPosition) {
+    const label = manager.container.querySelector('#split-half-percent-label');
+    const line = manager.container.querySelector('#split-half-preview-line');
+    const axis = manager.splitHalfDirection === 'vertical' ? 'left' : 'top';
+    splitPosition.oninput = () => {
+      manager.splitHalfPercent = splitPosition.valueAsNumber;
+      label.value = `${manager.splitHalfPercent}%`;
+      line.style[axis] = label.value;
     };
+    const exclude = manager.container.querySelector('#split-half-exclude');
+    exclude.oninput = () => { manager.splitHalfExclude = exclude.value; };
+    const rtl = manager.container.querySelector('#split-half-rtl');
+    if (rtl) rtl.onchange = () => { manager.splitHalfRightToLeft = rtl.checked; };
   }
+
+  manager.container.querySelectorAll('[data-mix-reverse]').forEach(input => {
+    const file = manager.uploadedFiles[Number(input.dataset.mixReverse)];
+    input.onchange = () => { file.mixReverse = input.checked; };
+  });
+  manager.container.querySelectorAll('[data-mix-step]').forEach(input => {
+    const file = manager.uploadedFiles[Number(input.dataset.mixStep)];
+    input.oninput = () => { file.mixStep = input.valueAsNumber; };
+  });
 
   // Flip / Mirror controls
   const flipBtns = manager.container.querySelectorAll('.btn-flip-dir');
