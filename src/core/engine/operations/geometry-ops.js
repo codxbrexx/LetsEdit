@@ -5,8 +5,25 @@
  */
 
 import { PDFDocument, PDFName, degrees } from 'pdf-lib';
+import { parsePageRange } from '../../../utils/page-range.js';
 
 export class GeometryOps {
+  static async rotatePdf(rawBytes, rotation = 90, range = 'all') {
+    if (!Number.isSafeInteger(rotation) || rotation % 90 !== 0) {
+      throw new Error('Choose a rotation that is a multiple of 90 degrees.');
+    }
+    const doc = await PDFDocument.load(rawBytes, { updateMetadata: false });
+    const pageCount = doc.getPageCount();
+    const indices = parsePageRange(range, pageCount);
+    if (!indices.length) throw new Error('The page range contains no pages.');
+    for (const index of indices) {
+      const page = doc.getPage(index);
+      const angle = page.getRotation().angle + rotation;
+      page.setRotation(degrees(((angle % 360) + 360) % 360));
+    }
+    return { bytes: await doc.save(), pageCount };
+  }
+
   /**
    * Generates N-Up imposition (2 or 4 pages per sheet onto A4).
    */

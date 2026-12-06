@@ -5,7 +5,7 @@
  * produced by Word, Chrome, LibreOffice or InDesign uses embedded subset fonts (CID/Identity-H) and came out as garbage.
  * pdf.js applies the fonts' ToUnicode maps, so we reconstruct reading-order lines from its positioned items.
  */
-import { ownedBytes, releasePdfDoc } from '../../utils/pdfjs-helpers.js';
+import { ownedBytes } from '../../utils/pdfjs-helpers.js';
 
 const LIGATURES = { 'ﬀ': 'ff', 'ﬁ': 'fi', 'ﬂ': 'fl', 'ﬃ': 'ffi', 'ﬄ': 'ffl', 'ﬅ': 'st', 'ﬆ': 'st' };
 const LIGATURE_RE = new RegExp(`[${Object.keys(LIGATURES).join('')}]`, 'g');
@@ -99,13 +99,14 @@ export function formatPagesAsText(pages) {
  * run `fn(pdfDoc)`, and always release the document.
  */
 export async function withPdfJsDocument(rawBytes, fn, password) {
-  const pdfjs = await import('pdfjs-dist');
+  const pdfjs = typeof window === 'undefined'
+    ? await import('pdfjs-dist/legacy/build/pdf.mjs')
+    : await import('pdfjs-dist');
   const task = pdfjs.getDocument({ data: ownedBytes(rawBytes), password, isEvalSupported: false });
-  const doc = await task.promise;
   try {
-    return await fn(doc);
+    return await fn(await task.promise);
   } finally {
-    await releasePdfDoc(doc);
+    await task.destroy();
   }
 }
 

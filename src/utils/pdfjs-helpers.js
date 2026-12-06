@@ -27,7 +27,7 @@ export async function releasePdfDoc(doc) {
  * buffer; always pass a private copy so the original file stays usable afterwards.
  */
 export function ownedBytes(data) {
-  if (data instanceof Uint8Array) return data.slice();
+  if (data instanceof Uint8Array) return new Uint8Array(data);
   if (data instanceof ArrayBuffer) return new Uint8Array(data.slice(0));
   if (data && data.buffer instanceof ArrayBuffer) return new Uint8Array(data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength));
   return data;

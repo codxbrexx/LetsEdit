@@ -4,8 +4,8 @@
  * split in half (book bisecting), and alternate mix (duplex scans).
  */
 
-import { PDFDocument, PDFName, PDFArray } from 'pdf-lib';
-import { decompressStreamBytes, pdfHexToString } from '../../pdf-redactor.js';
+import { PDFDocument, PDFName, degrees } from 'pdf-lib';
+import { extractPagesFromBytes, withPdfJsDocument } from '../text-extract.js';
 import { parsePageGroups, parsePageRange } from '../../../utils/page-range.js';
 
 export class SplitOps {
@@ -22,16 +22,16 @@ export class SplitOps {
     }
 
     if (options?.mode === 'size' || (typeof rangeExpression === 'string' && rangeExpression.startsWith('size:'))) {
-      const sizeParam = options?.maxBytes || parseInt(rangeExpression.replace('size:', ''), 10);
+      const sizeParam = options.maxBytes ?? (rangeExpression?.startsWith('size:') ? Number(rangeExpression.slice(5)) : undefined);
       return await SplitOps.splitBySize(rawBytes, sizeParam);
     }
 
     if (options?.mode === 'bookmarks' || rangeExpression === 'bookmarks') {
-      return await SplitOps.splitByBookmarks(rawBytes);
+      return await SplitOps.splitByBookmarks(rawBytes, options);
     }
 
     if (options?.mode === 'every_n' || (typeof rangeExpression === 'string' && rangeExpression.startsWith('every:'))) {
-      const nParam = options?.everyN || parseInt(rangeExpression.replace('every:', ''), 10);
+      const nParam = options.everyN ?? (rangeExpression?.startsWith('every:') ? Number(rangeExpression.slice(6)) : undefined);
       return await SplitOps.splitEveryN(rawBytes, nParam);
     }
 
@@ -58,13 +58,18 @@ export class SplitOps {
     // One output file per comma separated group ("1-3, 5, 8-" -> three files). Bad input throws a readable error.
     const groups = parsePageGroups(rangeExpression, totalPages);
     const results = [];
+    const occurrences = new Map();
     for (const g of groups) {
+      if (!g.pages.length) throw new Error(`The range "${g.label}" contains no pages.`);
+      const occurrence = (occurrences.get(g.label) ?? 0) + 1;
+      occurrences.set(g.label, occurrence);
+      const suffix = occurrence > 1 ? `_${occurrence}` : '';
       const subDoc = await PDFDocument.create();
       const pages = await subDoc.copyPages(sourceDoc, g.pages);
       pages.forEach(pg => subDoc.addPage(pg));
       const bytes = await subDoc.save();
       results.push({
-        name: `split_range_${g.label}.pdf`,
+        name: `split_range_${g.label}${suffix}.pdf`,
         bytes,
         pageCount: g.pages.length,
         pages: g.label
@@ -100,60 +105,52 @@ export class SplitOps {
     const totalPages = sourceDoc.getPageCount();
     if (totalPages === 0) return [];
 
-    const effectiveMax = Math.max(1024, Number(maxBytes) || 5242880);
-    const results = [];
-    let currentChunkPages = [];
-    let partIndex = 1;
-
-    for (let i = 0; i < totalPages; i++) {
-      currentChunkPages.push(i);
-
-      // Check current subDoc size
-      const testDoc = await PDFDocument.create();
-      const copied = await testDoc.copyPages(sourceDoc, currentChunkPages);
-      copied.forEach(p => testDoc.addPage(p));
-      const testBytes = await testDoc.save();
-
-      if (testBytes.length > effectiveMax && currentChunkPages.length > 1) {
-        // Exceeded limit: remove the last page and finalize previous chunk
-        currentChunkPages.pop();
-        const chunkDoc = await PDFDocument.create();
-        const finalPages = await chunkDoc.copyPages(sourceDoc, currentChunkPages);
-        finalPages.forEach(p => chunkDoc.addPage(p));
-        const chunkBytes = await chunkDoc.save();
-
-        const startNum = currentChunkPages[0] + 1;
-        const endNum = currentChunkPages[currentChunkPages.length - 1] + 1;
-        results.push({
-          name: `part_${partIndex}_pages_${startNum}-${endNum}.pdf`,
-          bytes: chunkBytes,
-          pageCount: currentChunkPages.length,
-          size: chunkBytes.length,
-          pages: `${startNum}-${endNum}`
-        });
-
-        partIndex++;
-        // Start next chunk with current page i
-        currentChunkPages = [i];
-      }
+    if (!Number.isSafeInteger(maxBytes) || maxBytes < 1) {
+      throw new Error('Enter a positive whole number of bytes for the maximum file size.');
     }
 
-    // Save final remaining chunk
-    if (currentChunkPages.length > 0) {
-      const chunkDoc = await PDFDocument.create();
-      const finalPages = await chunkDoc.copyPages(sourceDoc, currentChunkPages);
-      finalPages.forEach(p => chunkDoc.addPage(p));
-      const chunkBytes = await chunkDoc.save();
+    const results = [];
+    async function encode(start, count) {
+      const doc = await PDFDocument.create();
+      const indices = Array.from({ length: count }, (_, i) => start + i);
+      for (const page of await doc.copyPages(sourceDoc, indices)) doc.addPage(page);
+      return doc.save();
+    }
 
-      const startNum = currentChunkPages[0] + 1;
-      const endNum = currentChunkPages[currentChunkPages.length - 1] + 1;
-      results.push({
-        name: `part_${partIndex}_pages_${startNum}-${endNum}.pdf`,
-        bytes: chunkBytes,
-        pageCount: currentChunkPages.length,
-        size: chunkBytes.length,
-        pages: `${startNum}-${endNum}`
-      });
+    for (let start = 0; start < totalPages;) {
+      const remaining = totalPages - start;
+      let count = 1;
+      let bytes = await encode(start, count);
+      if (bytes.length > maxBytes) {
+        throw new Error(`Page ${start + 1} needs ${bytes.length} bytes on its own. Increase the maximum file size.`);
+      }
+
+      // Try exponentially larger chunks before narrowing the final interval.
+      let limit = remaining + 1;
+      while (count < remaining) {
+        const next = Math.min(count * 2, remaining);
+        const candidate = await encode(start, next);
+        if (candidate.length > maxBytes) {
+          limit = next;
+          break;
+        }
+        count = next;
+        bytes = candidate;
+      }
+      while (limit - count > 1) {
+        const next = Math.floor((count + limit) / 2);
+        const candidate = await encode(start, next);
+        if (candidate.length > maxBytes) {
+          limit = next;
+        } else {
+          count = next;
+          bytes = candidate;
+        }
+      }
+
+      const pages = `${start + 1}-${start + count}`;
+      results.push({ name: `part_${results.length + 1}_pages_${pages}.pdf`, bytes, pageCount: count, size: bytes.length, pages });
+      start += count;
     }
 
     return results;
@@ -163,130 +160,61 @@ export class SplitOps {
    * Splits a PDF document by its bookmarks / table of contents outline.
    * Conforms to Sejda Split by Bookmarks specification.
    */
-  static async splitByBookmarks(rawBytes) {
+  static async splitByBookmarks(rawBytes, { level = 1, contains = '', includeExtraPage = false } = {}) {
     if (!rawBytes) throw new Error('No PDF loaded to split');
+    if (!Number.isSafeInteger(level) || level < 1 || typeof contains !== 'string') {
+      throw new Error('Choose a valid bookmark level and title filter.');
+    }
     const sourceDoc = await PDFDocument.load(rawBytes);
     const totalPages = sourceDoc.getPageCount();
-    if (totalPages === 0) return [];
+    const filter = contains.trim().toLowerCase();
 
-    const pageRefMap = new Map();
-    sourceDoc.getPages().forEach((p, idx) => {
-      pageRefMap.set(p.ref.toString(), idx);
-    });
-
-    const bookmarks = [];
-    const outlinesRef = sourceDoc.catalog.get(PDFName.of('Outlines'));
-
-    if (outlinesRef) {
-      const outlinesDict = sourceDoc.context.lookup(outlinesRef);
-      if (outlinesDict) {
-        let curRef = outlinesDict.get(PDFName.of('First'));
-        const visited = new Set();
-
-        while (curRef && !visited.has(curRef.toString())) {
-          visited.add(curRef.toString());
-          const item = sourceDoc.context.lookup(curRef);
-          if (!item) break;
-
-          let title = 'Untitled Bookmark';
-          const titleObj = item.get(PDFName.of('Title'));
-          if (titleObj) {
-            title = typeof titleObj.decodeText === 'function' ? titleObj.decodeText() : titleObj.toString();
+    const bookmarks = await withPdfJsDocument(rawBytes, async doc => {
+      let items = await doc.getOutline();
+      if (!items?.length) throw new Error('No bookmarks or table of contents found in this PDF document.');
+      for (let depth = 1; depth < level && items.length; depth++) {
+        items = items.flatMap(item => item.items);
+      }
+      const starts = new Map();
+      for (const item of items) {
+        if (!item.title.toLowerCase().includes(filter)) continue;
+        try {
+          const dest = typeof item.dest === 'string' ? await doc.getDestination(item.dest) : item.dest;
+          if (!Array.isArray(dest)) continue;
+          const target = dest[0];
+          const index = Number.isInteger(target) ? target : target && await doc.getPageIndex(target);
+          if (Number.isInteger(index) && index >= 0 && index < totalPages && !starts.has(index)) {
+            starts.set(index, item.title.trim());
           }
-
-          let targetPageIndex = -1;
-          const destObj = item.get(PDFName.of('Dest'));
-          const actObj = item.get(PDFName.of('A'));
-
-          const resolveDest = (d) => {
-            const resolved = sourceDoc.context.lookup(d);
-            if (Array.isArray(resolved?.asArray?.())) {
-              const targetRef = resolved.asArray()[0];
-              if (targetRef && pageRefMap.has(targetRef.toString())) {
-                return pageRefMap.get(targetRef.toString());
-              }
-            } else if (resolved && pageRefMap.has(resolved.toString())) {
-              return pageRefMap.get(resolved.toString());
-            }
-            return -1;
-          };
-
-          if (destObj) {
-            targetPageIndex = resolveDest(destObj);
-          } else if (actObj) {
-            const actDict = sourceDoc.context.lookup(actObj);
-            const actDest = actDict?.get?.(PDFName.of('D'));
-            if (actDest) {
-              targetPageIndex = resolveDest(actDest);
-            }
-          }
-
-          if (targetPageIndex >= 0 && targetPageIndex < totalPages) {
-            bookmarks.push({ title: title.trim(), pageIndex: targetPageIndex });
-          }
-
-          curRef = item.get(PDFName.of('Next'));
+        } catch {
+          // A bookmark can target a missing page or a nonlocal destination.
         }
       }
-    }
+      return [...starts].sort(([a], [b]) => a - b);
+    });
 
-    if (bookmarks.length === 0) {
-      throw new Error('No bookmarks or table of contents found in this PDF document.');
-    }
-
-    bookmarks.sort((a, b) => a.pageIndex - b.pageIndex);
-
-    const uniqueBookmarks = [];
-    for (const bm of bookmarks) {
-      if (!uniqueBookmarks.some(u => u.pageIndex === bm.pageIndex)) {
-        uniqueBookmarks.push(bm);
-      }
-    }
+    if (!bookmarks.length) throw new Error('No bookmarks with valid page destinations matched your options.');
+    const hasPreface = bookmarks[0][0] > 0;
+    if (hasPreface) bookmarks.unshift([0, 'Introduction']);
 
     const results = [];
-
-    if (uniqueBookmarks[0].pageIndex > 0) {
-      const prefacePages = [];
-      for (let p = 0; p < uniqueBookmarks[0].pageIndex; p++) prefacePages.push(p);
+    for (const [i, [start, title]] of bookmarks.entries()) {
+      const next = bookmarks[i + 1]?.[0] ?? totalPages;
+      const isPreface = hasPreface && i === 0;
+      const end = Math.min(totalPages, next + (includeExtraPage && !isPreface ? 1 : 0));
+      const indices = Array.from({ length: end - start }, (_, offset) => start + offset);
       const subDoc = await PDFDocument.create();
-      const copied = await subDoc.copyPages(sourceDoc, prefacePages);
-      copied.forEach(p => subDoc.addPage(p));
-      const bytes = await subDoc.save();
+      for (const page of await subDoc.copyPages(sourceDoc, indices)) subDoc.addPage(page);
+      const prefix = String(i + (hasPreface ? 0 : 1)).padStart(2, '0');
+      const safeTitle = title.replace(/[/\\?%*:|"<>\x00-\x1f]/g, '_') || 'Chapter';
       results.push({
-        name: '00_Introduction.pdf',
-        title: 'Introduction',
-        bytes,
-        pageCount: prefacePages.length,
-        pages: `1-${uniqueBookmarks[0].pageIndex}`
+        name: `${prefix}_${safeTitle}.pdf`,
+        title,
+        bytes: await subDoc.save(),
+        pageCount: indices.length,
+        pages: `${start + 1}-${end}`
       });
     }
-
-    for (let i = 0; i < uniqueBookmarks.length; i++) {
-      const curBm = uniqueBookmarks[i];
-      const startP = curBm.pageIndex;
-      const endP = (i + 1 < uniqueBookmarks.length) ? (uniqueBookmarks[i + 1].pageIndex - 1) : (totalPages - 1);
-
-      const chapterPages = [];
-      for (let p = startP; p <= endP; p++) chapterPages.push(p);
-
-      if (chapterPages.length > 0) {
-        const subDoc = await PDFDocument.create();
-        const copied = await subDoc.copyPages(sourceDoc, chapterPages);
-        copied.forEach(p => subDoc.addPage(p));
-        const bytes = await subDoc.save();
-
-        const safeTitle = curBm.title.replace(/[/\\?%*:|"<>]/g, '_').trim() || `Chapter_${i + 1}`;
-        const prefix = String(i + 1).padStart(2, '0');
-        results.push({
-          name: `${prefix}_${safeTitle}.pdf`,
-          title: curBm.title,
-          bytes,
-          pageCount: chapterPages.length,
-          pages: `${startP + 1}-${endP + 1}`
-        });
-      }
-    }
-
     return results;
   }
 
@@ -331,68 +259,93 @@ export class SplitOps {
   /**
    * Slices each page down the middle (Sejda Split in Half tool).
    */
-  static async splitInHalf(rawBytes, direction = 'vertical') {
+  static async splitInHalf(rawBytes, direction = 'vertical', { fraction = 0.5, rightToLeft = false, excludePages = '' } = {}) {
     if (!rawBytes) throw new Error('No PDF loaded');
+    if (!['vertical', 'horizontal'].includes(direction) || !Number.isFinite(fraction) || fraction <= 0 || fraction >= 1) {
+      throw new Error('Choose a split direction and a split position between 0% and 100%.');
+    }
+
     const sourceDoc = await PDFDocument.load(rawBytes);
     const finalDoc = await PDFDocument.create();
-    const numPages = sourceDoc.getPageCount();
+    const indices = sourceDoc.getPageIndices();
+    const excluded = new Set(excludePages.trim() ? parsePageRange(excludePages, indices.length) : []);
+    const copies = await finalDoc.copyPages(sourceDoc, indices.flatMap(i => excluded.has(i) ? [i] : [i, i]));
+    let nextCopy = 0;
 
-    for (let i = 0; i < numPages; i++) {
-      const origPage = sourceDoc.getPage(i);
-      const { width, height } = origPage.getSize();
-
-      if (direction === 'horizontal') {
-        const [topHalf] = await finalDoc.copyPages(sourceDoc, [i]);
-        topHalf.setCropBox(0, height / 2, width, height / 2);
-        finalDoc.addPage(topHalf);
-
-        const [bottomHalf] = await finalDoc.copyPages(sourceDoc, [i]);
-        bottomHalf.setCropBox(0, 0, width, height / 2);
-        finalDoc.addPage(bottomHalf);
-      } else {
-        const [leftHalf] = await finalDoc.copyPages(sourceDoc, [i]);
-        leftHalf.setCropBox(0, 0, width / 2, height);
-        finalDoc.addPage(leftHalf);
-
-        const [rightHalf] = await finalDoc.copyPages(sourceDoc, [i]);
-        rightHalf.setCropBox(width / 2, 0, width / 2, height);
-        finalDoc.addPage(rightHalf);
+    for (const i of indices) {
+      const first = copies[nextCopy++];
+      if (excluded.has(i)) {
+        finalDoc.addPage(first);
+        continue;
       }
+
+      const second = copies[nextCopy++];
+      const media = first.getMediaBox();
+      const crop = first.getCropBox();
+      const x = Math.max(media.x, crop.x);
+      const y = Math.max(media.y, crop.y);
+      const width = Math.min(media.x + media.width, crop.x + crop.width) - x;
+      const height = Math.min(media.y + media.height, crop.y + crop.height) - y;
+      if (width <= 0 || height <= 0) throw new Error(`Page ${i + 1} has no visible area to split.`);
+
+      const rotation = ((first.getRotation().angle % 360) + 360) % 360;
+      const vertical = direction === 'vertical';
+      const splitX = vertical === (rotation % 180 === 0);
+      const lowFirst = vertical ? rotation < 180 : rotation === 90 || rotation === 180;
+      const lowFraction = lowFirst ? fraction : 1 - fraction;
+      const boxes = splitX
+        ? [[x, y, width * lowFraction, height], [x + width * lowFraction, y, width * (1 - lowFraction), height]]
+        : [[x, y, width, height * lowFraction], [x, y + height * lowFraction, width, height * (1 - lowFraction)]];
+      if (!lowFirst) boxes.reverse();
+
+      for (const [part, page] of [first, second].entries()) {
+        page.setMediaBox(...boxes[part]);
+        page.setCropBox(...boxes[part]);
+        // Optional boxes now default to the new visible boundaries.
+        for (const name of ['BleedBox', 'TrimBox', 'ArtBox']) page.node.delete(PDFName.of(name));
+      }
+      if (vertical && rightToLeft) finalDoc.addPage(second);
+      finalDoc.addPage(first);
+      if (!vertical || !rightToLeft) finalDoc.addPage(second);
     }
 
-    return await finalDoc.save();
+    return finalDoc.save();
   }
 
-  /**
-   * Alternates and mixes two PDF documents (e.g. duplex scanner scans).
-   */
-  static async alternateMix(docABytes, docBBytes, options = {}) {
-    const docA = await PDFDocument.load(docABytes);
-    const docB = await PDFDocument.load(docBBytes);
+  /** Compatibility entry point for two-file Studio mixes. */
+  static async alternateMix(docABytes, docBBytes, { reverseB = true } = {}) {
+    return SplitOps.mixDocuments([{ bytes: docABytes }, { bytes: docBBytes, reverse: reverseB }]);
+  }
+
+  static async mixDocuments(files) {
+    if (!Array.isArray(files) || files.length < 2) throw new Error('Select at least two PDFs to mix.');
     const finalDoc = await PDFDocument.create();
-
-    const countA = docA.getPageCount();
-    const countB = docB.getPageCount();
-    const reverseB = options.reverseB !== false;
-
-    const indicesB = Array.from({ length: countB }, (_, i) => i);
-    if (reverseB) indicesB.reverse();
-
-    const maxCount = Math.max(countA, countB);
-
-    for (let i = 0; i < maxCount; i++) {
-      if (i < countA) {
-        const [copiedA] = await finalDoc.copyPages(docA, [i]);
-        finalDoc.addPage(copiedA);
+    const sources = [];
+    for (const { bytes, reverse = false, step = 1, rotation = 0 } of files) {
+      if (!Number.isSafeInteger(step) || step < 1) throw new Error('Pages per turn must be a positive whole number.');
+      const source = await PDFDocument.load(bytes);
+      const indices = source.getPageIndices();
+      if (reverse) indices.reverse();
+      const pages = await finalDoc.copyPages(source, indices);
+      if (rotation) {
+        for (const page of pages) page.setRotation(degrees((page.getRotation().angle + rotation) % 360));
       }
-      if (i < countB) {
-        const bIdx = indicesB[i];
-        const [copiedB] = await finalDoc.copyPages(docB, [bIdx]);
-        finalDoc.addPage(copiedB);
-      }
+      sources.push({ pages, step, offset: 0 });
     }
 
-    return await finalDoc.save();
+    // Remove exhausted sources so unbalanced files don't require visiting empty slots.
+    let active = sources;
+    while (active.length) {
+      const pending = [];
+      for (const source of active) {
+        const end = Math.min(source.pages.length, source.offset + source.step);
+        while (source.offset < end) finalDoc.addPage(source.pages[source.offset++]);
+        if (source.offset < source.pages.length) pending.push(source);
+      }
+      active = pending;
+    }
+
+    return finalDoc.save();
   }
 
   /**
@@ -409,69 +362,14 @@ export class SplitOps {
     const mode = options.mode || 'contains'; // 'contains' or 'change'
     const pattern = options.filenamePattern || '[text]_[n].pdf';
 
-    // Extract text per page
-    const pageTexts = [];
-    if (Array.isArray(options.pageTexts) && options.pageTexts.length === totalPages) {
-      for (const pt of options.pageTexts) pageTexts.push(String(pt || ''));
-    } else {
-      for (let i = 0; i < totalPages; i++) {
-        const page = sourceDoc.getPage(i);
-        const contentsRef = page.node.get(PDFName.of('Contents'));
-        const textPieces = [];
-
-        if (contentsRef) {
-          const streamObjects = contentsRef instanceof PDFArray
-            ? contentsRef.asArray()
-            : (Array.isArray(contentsRef) ? contentsRef : [contentsRef]);
-          for (const ref of streamObjects) {
-            const stream = sourceDoc.context.lookup(ref);
-            if (stream && stream.getContents) {
-              let bytes = stream.getContents();
-              try {
-                const filter = stream.dict.get(PDFName.of('Filter'));
-                if (filter && (filter.encodedName === '/FlateDecode' || filter === PDFName.of('FlateDecode'))) {
-                  bytes = await decompressStreamBytes(bytes);
-                }
-              } catch (e) {}
-
-              const textStr = new TextDecoder('latin1').decode(bytes);
-
-              // Literal strings
-              const literalMatches = textStr.match(/\(([^)]+)\)\s*(?:Tj|'|")/g) || [];
-              for (const lm of literalMatches) {
-                const cleaned = lm.replace(/^[('"]|[)'"]\s*(?:Tj)?$/g, '').trim();
-                if (cleaned) textPieces.push(cleaned);
-              }
-
-              // Hex strings
-              const hexMatches = textStr.match(/<([0-9a-fA-F]+)>\s*Tj/g) || [];
-              for (const hm of hexMatches) {
-                const hexVal = hm.replace(/[<>\sTj]/g, '');
-                const decoded = pdfHexToString(hexVal);
-                if (decoded && decoded.trim()) textPieces.push(decoded.trim());
-              }
-
-              // TJ array strings
-              const tjMatches = textStr.match(/\[(.*?)\]\s*TJ/g) || [];
-              for (const tm of tjMatches) {
-                const inner = tm.replace(/^\[|\]\s*TJ$/g, '');
-                const subLiterals = inner.match(/\(([^)]+)\)/g) || [];
-                for (const sl of subLiterals) {
-                  const c = sl.slice(1, -1).trim();
-                  if (c) textPieces.push(c);
-                }
-              }
-            }
-          }
-        }
-        pageTexts.push(textPieces.join(' '));
-      }
-    }
+    const pageTexts = Array.isArray(options.pageTexts) && options.pageTexts.length === totalPages
+      ? options.pageTexts.map(text => String(text ?? ''))
+      : (await extractPagesFromBytes(rawBytes)).map(page => page.lines.map(line => line.text).join('\n'));
 
     // Prepare regex matcher
     let regex;
     try {
-      regex = keyword instanceof RegExp ? keyword : new RegExp(keyword, 'i');
+      regex = keyword instanceof RegExp ? new RegExp(keyword.source, keyword.flags.replace(/[gy]/g, '')) : new RegExp(keyword, 'i');
     } catch {
       regex = new RegExp(keyword.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
     }
@@ -512,11 +410,12 @@ export class SplitOps {
     }
 
     if (curChunk.length > 0) {
-      chunks.push({ pages: [...curChunk], value: curMatchedValue || lastSeenValue || keyword });
+      chunks.push({ pages: [...curChunk], value: curMatchedValue || lastSeenValue || String(keyword) });
     }
 
     // Generate sub-documents for each chunk
     const results = [];
+    const usedNames = new Set();
     for (let cIdx = 0; cIdx < chunks.length; cIdx++) {
       const chunk = chunks[cIdx];
       const subDoc = await PDFDocument.create();
@@ -526,14 +425,17 @@ export class SplitOps {
 
       const startP = chunk.pages[0] + 1;
       const endP = chunk.pages[chunk.pages.length - 1] + 1;
-      const cleanVal = (chunk.value || 'part').replace(/[/\\?%*:|"<>]/g, '_').trim();
       const nStr = String(cIdx + 1);
-
-      let filename = pattern
-        .replace(/\[text\]/gi, cleanVal)
+      const name = pattern
+        .replace(/\[text\]/gi, () => chunk.value || 'part')
         .replace(/\[n\]/gi, nStr)
-        .replace(/\[pages\]/gi, `${startP}-${endP}`);
-      if (!filename.toLowerCase().endsWith('.pdf')) filename += '.pdf';
+        .replace(/\[pages\]/gi, `${startP}-${endP}`)
+        .replace(/[/\\?%*:|"<>\x00-\x1F]/g, '_').trim();
+      const stem = name.replace(/\.pdf$/i, '').replace(/^[. ]+|[. ]+$/g, '') || 'part';
+      let filename = `${stem}.pdf`;
+      let suffix = 2;
+      while (usedNames.has(filename.toLowerCase())) filename = `${stem}_${suffix++}.pdf`;
+      usedNames.add(filename.toLowerCase());
 
       results.push({
         name: filename,

@@ -5,7 +5,10 @@
  * cover page creation, continuous page numbering, and page reordering/rotation/deletion.
  */
 
-import { PDFDocument, PDFName, PDFString, StandardFonts, rgb, degrees } from 'pdf-lib';
+import { PDFDocument, PDFName, PDFHexString, StandardFonts, rgb, degrees } from 'pdf-lib';
+import '../safe-text.js';
+
+const TOC_ROWS_PER_PAGE = 26;
 
 export class MergeOps {
   /**
@@ -89,7 +92,8 @@ export class MergeOps {
     const docEntries = [];
     let prefacePageCount = 0;
     if (addCoverPage) prefacePageCount++;
-    if (generateToc) prefacePageCount++;
+    const tocPageCount = generateToc ? Math.ceil(fileList.length / TOC_ROWS_PER_PAGE) : 0;
+    prefacePageCount += tocPageCount;
 
     let runningPageNum = prefacePageCount + 1;
 
@@ -102,11 +106,15 @@ export class MergeOps {
       const rawName = item.name || `Document_${i + 1}.pdf`;
       const docTitle = rawName.replace(/\.[^/.]+$/, '').replace(/_/g, ' ');
       const startPageIdx = finalDoc.getPageCount();
+      const rotation = item.rotation || 0;
 
       if (isPdf) {
         const doc = await PDFDocument.load(bytes);
         const pages = await finalDoc.copyPages(doc, doc.getPageIndices());
-        pages.forEach(p => finalDoc.addPage(p));
+        for (const page of pages) {
+          if (rotation) page.setRotation(degrees((page.getRotation().angle + rotation) % 360));
+          finalDoc.addPage(page);
+        }
         docEntries.push({
           title: docTitle,
           targetPageNum: runningPageNum,
@@ -130,6 +138,7 @@ export class MergeOps {
         const scaledW = dims.width * scale;
         const scaledH = dims.height * scale;
         const page = finalDoc.addPage([pageW, pageH]);
+        if (rotation) page.setRotation(degrees(rotation));
         page.drawImage(embeddedImg, {
           x: (pageW - scaledW) / 2,
           y: (pageH - scaledH) / 2,
@@ -156,8 +165,8 @@ export class MergeOps {
     }
 
     // Insert Table of Contents if requested
-    if (generateToc) {
-      const tocPage = finalDoc.insertPage(addCoverPage ? 1 : 0, [595.28, 841.89]);
+    for (let tocIndex = 0; tocIndex < tocPageCount; tocIndex++) {
+      const tocPage = finalDoc.insertPage(tocIndex, [595.28, 841.89]);
       const { width, height } = tocPage.getSize();
 
       // Top decorative header banner
@@ -186,7 +195,9 @@ export class MergeOps {
       });
 
       let lineY = height - 115;
-      for (let idx = 0; idx < docEntries.length && lineY > 60; idx++) {
+      const start = tocIndex * TOC_ROWS_PER_PAGE;
+      const end = Math.min(start + TOC_ROWS_PER_PAGE, docEntries.length);
+      for (let idx = start; idx < end; idx++) {
         const entry = docEntries[idx];
         const numLabel = `${idx + 1}.`;
         const titleText = entry.title.length > 40 ? entry.title.substring(0, 37) + '...' : entry.title;
@@ -279,7 +290,7 @@ export class MergeOps {
           const targetPage = allPages[targetPageIndex];
 
           const itemObj = {
-            Title: PDFString.of(entry.title),
+            Title: PDFHexString.fromText(entry.title),
             Parent: outlinesRef,
             Dest: [targetPage.ref, PDFName.of('Fit')]
           };

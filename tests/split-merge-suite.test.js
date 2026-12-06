@@ -1,7 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert';
-import { PDFDocument, PDFName, StandardFonts } from 'pdf-lib';
+import { readFile } from 'node:fs/promises';
+import { PDFDocument, PDFHexString, PDFName, StandardFonts, degrees } from 'pdf-lib';
 import { MergeOps } from '../src/core/engine/operations/merge-ops.js';
+import { extractPagesFromBytes } from '../src/core/engine/text-extract.js';
 import { SplitOps } from '../src/core/engine/operations/split-ops.js';
 import { PageOperations } from '../src/core/engine/page-ops.js';
 import { handleSplitMergeRequest } from '../server/routes/split-merge-routes.js';
@@ -256,4 +258,143 @@ test('PageOperations facade exposes insertBlankPage and duplicatePage', async ()
   const dup = await PageOperations.duplicatePage(docBytes, 0);
   const loaded = await PDFDocument.load(dup);
   assert.strictEqual(loaded.getPageCount(), 2);
+});
+
+test('Merge preserves card rotations and paginates long tables of contents', async () => {
+  const source = await PDFDocument.create();
+  source.addPage().setRotation(degrees(90));
+  const bytes = await source.save();
+  const files = Array.from({ length: 28 }, (_, i) => ({
+    bytes, name: i === 0 ? '見積.pdf' : `Document ${i + 1}.pdf`, rotation: i === 0 ? 90 : 0
+  }));
+  const output = await MergeOps.mergePdfAdvanced(files, { generateToc: true, addCoverPage: true });
+  const merged = await PDFDocument.load(output);
+  assert.equal(merged.getPageCount(), 31);
+  assert.equal(merged.getPage(3).getRotation().angle, 180);
+  const outlines = merged.catalog.lookup(PDFName.of('Outlines'));
+  const first = outlines.lookup(PDFName.of('First'));
+  const last = outlines.lookup(PDFName.of('Last'));
+  assert.equal(first.lookup(PDFName.of('Title')).decodeText(), '見積');
+  assert.equal(first.lookup(PDFName.of('Dest')).get(0), merged.getPage(3).ref);
+  assert.equal(last.lookup(PDFName.of('Dest')).get(0), merged.getPage(30).ref);
+  const tocText = (await extractPagesFromBytes(output, { maxPages: 3 }))[2].lines.map(line => line.text).join(' ');
+  assert.match(tocText, /Document 28.*Page 31/);
+});
+
+test('Alternate & Mix uses every input in per-file turn order through the API', async () => {
+  const labels = [['One', 'Two', 'Three'], ['Four', 'Five'], ['Six']];
+  const files = await Promise.all(labels.map(async list => ({
+    base64: Buffer.from(await createTestDocWithPages(list)).toString('base64')
+  })));
+  Object.assign(files[1], { reverse: true, step: 2 });
+  const res = createMockRes();
+  await handleSplitMergeRequest(createMockReq('POST', '/api/merge/alternate', { files }), res);
+  assert.equal(res.statusCode, 200);
+  const { mergedPdfBase64 } = JSON.parse(res.body);
+  const pages = await extractPagesFromBytes(Buffer.from(mergedPdfBase64, 'base64'));
+  assert.deepEqual(pages.map(page => page.lines[0].text), ['One', 'Five', 'Four', 'Six', 'Two', 'Three']);
+});
+
+test('Split in Half uses physical page bounds and reading order with an offset CropBox and rotation', async () => {
+  const source = await PDFDocument.create();
+  const page = source.addPage([400, 600]);
+  page.setMediaBox(-25, 40, 400, 600);
+  page.setCropBox(10, 100, 300, 480);
+  page.setRotation(degrees(90));
+  source.addPage([110, 200]);
+  const input = Buffer.from(await source.save()).toString('base64');
+  const res = createMockRes();
+  await handleSplitMergeRequest(createMockReq('POST', '/api/split/in-half', {
+    pdfBase64: input,
+    direction: 'vertical',
+    options: { fraction: 0.25, rightToLeft: true, excludePages: '2' }
+  }), res);
+  assert.equal(res.statusCode, 200);
+  const { pdfBase64 } = JSON.parse(res.body);
+  const output = await PDFDocument.load(Buffer.from(pdfBase64, 'base64'));
+  assert.equal(output.getPageCount(), 3);
+  const boxes = [
+    { x: 10, y: 220, width: 300, height: 360 },
+    { x: 10, y: 100, width: 300, height: 120 },
+    { x: 0, y: 0, width: 110, height: 200 }
+  ];
+  assert.deepEqual(output.getPages().map(p => p.getMediaBox()), boxes);
+  assert.deepEqual(output.getPages().map(p => p.getCropBox()), boxes);
+  assert.deepEqual(output.getPages().map(p => p.getRotation().angle), [90, 90, 0]);
+});
+
+test('Split by Size returns all pages within the limit and rejects an unfit single page', async () => {
+  const bytes = await createTestDocWithPages(Array.from({ length: 16 }, (_, index) => `Page ${index + 1}`));
+  const res = createMockRes();
+  await handleSplitMergeRequest(createMockReq('POST', '/api/split/by-size', {
+    pdfBase64: Buffer.from(bytes).toString('base64'), maxBytes: 1600
+  }), res);
+  assert.equal(res.statusCode, 200);
+  const { splits } = JSON.parse(res.body);
+  assert.ok(splits.length > 1);
+  assert.equal(splits.reduce((sum, part) => sum + part.pageCount, 0), 16);
+  assert.ok(splits.every(part => Buffer.from(part.pdfBase64, 'base64').length <= 1600));
+  await assert.rejects(() => SplitOps.splitBySize(bytes, 100), /Page 1 needs \d+ bytes/);
+});
+
+test('Split by Text recognizes embedded-font text and generates unique ZIP entry names', async () => {
+  const fixture = await readFile(new URL('./fixtures/real-world.pdf', import.meta.url));
+  const splits = await SplitOps.splitByText(fixture, {
+    keyword: 'Quarterly Financial Report',
+    filenamePattern: '[text].pdf'
+  });
+  assert.equal(splits[0].matchedValue, 'Quarterly Financial Report');
+  const repeated = await createTestDocWithPages(['Order', 'Order', 'Order']);
+  const parts = await SplitOps.splitByText(repeated, { keyword: /Order/g, filenamePattern: '../same.pdf' });
+  assert.equal(parts.length, 3);
+  assert.equal(new Set(parts.map(p => p.name)).size, 3);
+  assert.ok(parts.every(p => !p.name.includes('/')));
+});
+
+test('Split by Bookmarks resolves named destinations at the selected depth', async () => {
+  const source = await PDFDocument.load(await createTestDocWithPages(['Intro', 'Start', 'Body', 'Next', 'End']));
+  const ctx = source.context;
+  const ref = ctx.nextRef();
+  const parent = ctx.nextRef();
+  const target = PDFName.of('PartStart');
+  const first = ctx.nextRef();
+  const second = ctx.nextRef();
+  const destination = index => [source.getPage(index).ref, PDFName.of('Fit')];
+  ctx.assign(ref, ctx.obj({ Type: 'Outlines', First: parent, Last: parent, Count: 3 }));
+  ctx.assign(parent, ctx.obj({ Title: PDFHexString.fromText('Parent'), Parent: ref, Dest: destination(0), First: first, Last: second, Count: 2 }));
+  ctx.assign(first, ctx.obj({ Title: PDFHexString.fromText('Part A'), Parent: parent, Dest: target, Next: second }));
+  ctx.assign(second, ctx.obj({ Title: PDFHexString.fromText('Part B'), Parent: parent, Dest: destination(3), Prev: first }));
+  source.catalog.set(PDFName.of('Outlines'), ref);
+  source.catalog.set(PDFName.of('Dests'), ctx.obj({ PartStart: destination(1) }));
+
+  const body = {
+    pdfBase64: Buffer.from(await source.save()).toString('base64'),
+    options: { level: 2, contains: 'PART', includeExtraPage: true }
+  };
+  const res = createMockRes();
+  await handleSplitMergeRequest(createMockReq('POST', '/api/split/by-bookmarks', body), res);
+  assert.equal(res.statusCode, 200);
+  const { splits } = JSON.parse(res.body);
+  assert.deepEqual(splits.map(({ title, pages }) => [title, pages]), [
+    ['Introduction', '1-1'], ['Part A', '2-4'], ['Part B', '4-5']
+  ]);
+});
+
+test('Organize API allows duplicate pages with independent rotation', async () => {
+  const bytes = await createTestDocWithPages(['First', 'Second']);
+  const res = createMockRes();
+  await handleSplitMergeRequest(createMockReq('POST', '/api/organize/pages', {
+    pdfBase64: Buffer.from(bytes).toString('base64'),
+    pages: [1, { index: 1, rotation: 90 }, 0]
+  }), res);
+  assert.equal(res.statusCode, 200);
+  const output = await PDFDocument.load(Buffer.from(JSON.parse(res.body).pdfBase64, 'base64'));
+  assert.deepEqual(output.getPages().map(p => p.getRotation().angle), [0, 90, 0]);
+});
+
+test('Repeated ranges produce distinct files and an empty range group is rejected', async () => {
+  const bytes = await createTestDocWithPages(['First']);
+  const splits = await SplitOps.splitPdf(bytes, '1, first');
+  assert.deepEqual(splits.map(split => split.name), ['split_range_1.pdf', 'split_range_1_2.pdf']);
+  await assert.rejects(() => SplitOps.splitPdf(bytes, 'even'), /contains no pages/);
 });
