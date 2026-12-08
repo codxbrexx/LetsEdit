@@ -200,12 +200,20 @@ test('Backend API - POST /api/pdf/merge combines multiple PDFs', async () => {
 test('Backend API - POST /api/pdf/compress optimizes PDF streams', async () => {
   const doc = await PDFDocument.create();
   doc.addPage([400, 400]);
-  const b64 = Buffer.from(await doc.save()).toString('base64');
+  doc.setTitle('Preserved title');
+  const input = await doc.save();
+  const b64 = Buffer.from(input).toString('base64');
 
-  const res = await makeRequest('/api/pdf/compress', 'POST', { pdfBase64: b64 });
+  const res = await makeRequest('/api/pdf/compress', 'POST', { pdfBase64: b64, strength: 100 });
   assert.strictEqual(res.statusCode, 200);
-  assert.ok(res.body.pdfBase64);
-  assert.ok(res.body.compressedSize > 0);
+  const output = Buffer.from(res.body.pdfBase64, 'base64');
+  assert.equal(res.body.originalSize, input.length);
+  assert.equal(res.body.compressedSize, output.length);
+  assert.equal(res.body.strength, 0);
+  assert.ok(output.length <= input.length);
+  const reopened = await PDFDocument.load(output, { updateMetadata: false });
+  assert.equal(reopened.getTitle(), 'Preserved title');
+  assert.equal(reopened.getPageCount(), 1);
 });
 
 test('Backend API - POST /api/pdf/split splits document by range or pages', async () => {

@@ -202,6 +202,22 @@ test.describe('Studio editing tools', () => {
     await expect(page.locator('#workflow-dropzone')).toHaveCount(0);
   });
 
+  test('Tools > Compress PDF exposes the size limit and downloads a readable document', async ({ page }) => {
+    await openStudio(page, fixture);
+    await page.click('#dropdown-tools-btn');
+    await page.click('#btn-open-compress');
+    const dialog = page.getByRole('dialog', { name: 'Compress PDF' });
+    await expect(dialog.getByRole('slider', { name: 'Compression strength' })).toBeDisabled();
+    await dialog.getByRole('button', { name: 'Compress PDF', exact: true }).click();
+    await expect(dialog.locator('#compress-result')).toContainText(/reduced|original pdf/i);
+    const [download] = await Promise.all([
+      page.waitForEvent('download'),
+      dialog.getByRole('button', { name: 'Download PDF' }).click()
+    ]);
+    const doc = await PDFDocument.load(fs.readFileSync(await download.path()));
+    expect(doc.getPageCount()).toBe(3);
+  });
+
   test('Link tool: a popover (not a blocking prompt) asks for the target; unsafe schemes are rejected', async ({ page }) => {
     let nativeDialog = false;
     page.on('dialog', async (d) => { nativeDialog = true; await d.dismiss(); });

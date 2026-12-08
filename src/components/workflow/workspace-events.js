@@ -4,6 +4,7 @@
  * and all contextual option listeners (compression, split, crop, deskew, bates, watermark, etc.)
  */
 
+import { bindCompressionSlider } from './workspace-compress-options.js';
 import * as pdfjsLib from 'pdfjs-dist';
 import { releasePdfDoc } from '../../utils/pdfjs-helpers.js';
 import { Toast } from '../toast.js';
@@ -206,12 +207,8 @@ export function bindWorkspaceEvents(manager) {
     };
   });
 
-  // Compression level radio
-  manager.container.querySelectorAll('input[name="comp-level"]').forEach(radio => {
-    radio.onchange = (e) => {
-      manager.compressLevel = e.target.value;
-      manager.render();
-    };
+  bindCompressionSlider(manager.container, 'workflow-compression-strength', (strength) => {
+    manager.compressStrength = strength;
   });
 
   // Images to PDF controls

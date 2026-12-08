@@ -2,6 +2,7 @@
  * Tool Workspace Options HTML Templates & Helpers
  */
 
+import { renderCompressionSlider } from './workspace-compress-options.js';
 import { escapeHtml } from '../../utils/pdfjs-helpers.js';
 import { renderFormFillerOptionsHtml } from './workspace-form-options.js';
 import { renderRepairDiagnosticOptionsHtml } from './repair-diagnostic-view.js';
@@ -104,34 +105,7 @@ import { renderAnnotationsOptionsHtml } from './workspace-annotations-options.js
     }
 
     if (id === 'compress') {
-      return `
-        <div class="workflow-options-group">
-          <label class="workflow-options-label">Compression Level</label>
-          <div class="compression-cards">
-            <label class="comp-option-card ${instance.compressLevel === 'extreme' ? 'selected' : ''}">
-              <input type="radio" name="comp-level" value="extreme" ${instance.compressLevel === 'extreme' ? 'checked' : ''} />
-              <div>
-                <strong>Extreme Compression</strong>
-                <span>Maximum size reduction, lower image DPI</span>
-              </div>
-            </label>
-            <label class="comp-option-card ${instance.compressLevel === 'recommended' ? 'selected' : ''}">
-              <input type="radio" name="comp-level" value="recommended" ${instance.compressLevel === 'recommended' ? 'checked' : ''} />
-              <div>
-                <strong>Recommended (Default)</strong>
-                <span>Optimal balance of high vector quality & compact size</span>
-              </div>
-            </label>
-            <label class="comp-option-card ${instance.compressLevel === 'less' ? 'selected' : ''}">
-              <input type="radio" name="comp-level" value="less" ${instance.compressLevel === 'less' ? 'checked' : ''} />
-              <div>
-                <strong>Less Compression</strong>
-                <span>Lossless vector structures, highest image quality</span>
-              </div>
-            </label>
-          </div>
-        </div>
-      `;
+      return renderCompressionSlider('workflow-compression-strength', instance.uploadedFiles, instance.compressStrength);
     }
 
     if (id === 'remove-annotations') {
@@ -512,6 +486,11 @@ import { renderAnnotationsOptionsHtml } from './workspace-annotations-options.js
     }
 
     if (id === 'split-half') {
+      const autoDetectedLabel = instance.splitHalfAutoExclude
+        ? (instance.splitHalfAutoExcludedPages?.length
+          ? `Detected single/cover pages: ${instance.splitHalfAutoExcludedPages.join(', ')}`
+          : 'No narrower single/cover pages detected')
+        : '';
       return `
         <div class="workflow-options-group">
           <label class="workflow-options-label">Split Direction</label>
@@ -526,13 +505,22 @@ import { renderAnnotationsOptionsHtml } from './workspace-annotations-options.js
             </button>
           </div>
           <div style="font-size: 12px; color: var(--text-muted); line-height: 1.5; background: var(--bg-surface); padding: 10px 12px; border-radius: 6px; border: 1px solid var(--border-subtle);">
-            Each page is split in the same position. Use excluded pages for covers and single-page scans.
+            Each page is split in the same position. Exclude covers manually or automatically, or re-paginate saddle-stitch booklet scans.
           </div>
           <label for="split-half-percent">Split position <output id="split-half-percent-label">${instance.splitHalfPercent}%</output></label>
           <input id="split-half-percent" type="range" min="1" max="99" value="${instance.splitHalfPercent}" style="width: 100%" />
           <label for="split-half-exclude">Exclude pages</label>
           <input id="split-half-exclude" class="input-sm" type="text" value="${escapeHtml(instance.splitHalfExclude)}" placeholder="e.g. 1, 8-10" />
-          ${instance.splitHalfDirection === 'vertical' ? `<label style="display: block">
+          <label style="display: block; margin-top: 8px;">
+            <input id="split-half-auto-exclude" type="checkbox" ${instance.splitHalfAutoExclude ? 'checked' : ''} />
+            Automatically exclude single / cover pages
+          </label>
+          <div id="split-half-auto-exclude-status" style="font-size: 11px; color: var(--text-muted); margin-top: 2px; ${instance.splitHalfAutoExclude ? '' : 'display: none;'}">${escapeHtml(autoDetectedLabel)}</div>
+          <label style="display: block; margin-top: 8px;">
+            <input id="split-half-booklet" type="checkbox" ${instance.splitHalfBooklet ? 'checked' : ''} />
+            Re-paginate from booklet scan
+          </label>
+          ${instance.splitHalfDirection === 'vertical' ? `<label style="display: block; margin-top: 8px;">
             <input id="split-half-rtl" type="checkbox" ${instance.splitHalfRightToLeft ? 'checked' : ''} />
             Right-to-left reading order
           </label>` : ''}

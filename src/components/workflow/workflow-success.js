@@ -18,10 +18,12 @@ export function renderSuccessScreen(manager) {
   const isPdf = manager.processedBlob && (manager.processedBlob.type === 'application/pdf' || (manager.processedFilename && manager.processedFilename.toLowerCase().endsWith('.pdf')));
 
   let subtitleText = 'Your document has been processed in your browser and is ready to download.';
-  if (manager.lastOperationMetrics && manager.lastOperationMetrics.savingsPercent > 0) {
-    subtitleText = `Your PDF is now ${manager.lastOperationMetrics.savingsPercent}% smaller! Reduced from ${formatFileSize(manager.lastOperationMetrics.originalSize)} to ${formatFileSize(manager.lastOperationMetrics.compressedSize)}.`;
+  if (manager.lastOperationMetrics && manager.lastOperationMetrics.compressedSize < manager.lastOperationMetrics.originalSize) {
+    subtitleText = `Your PDF is now ${manager.lastOperationMetrics.savingsPercent || 'less than 1'}% smaller. Reduced from ${formatFileSize(manager.lastOperationMetrics.originalSize)} to ${formatFileSize(manager.lastOperationMetrics.compressedSize)}.`;
   } else if (t.id === 'compress' && manager.lastOperationMetrics) {
-    subtitleText = 'This PDF is already well optimized, so its size could not be reduced further. Your original quality is untouched.';
+    subtitleText = manager.lastOperationMetrics.hasSignature
+      ? 'The original PDF is ready to download with its digital signature intact.'
+      : 'This setting could not reduce the file size. The download contains the original PDF.';
   } else if (t.id === 'merge') {
     subtitleText = 'Your documents have been seamlessly combined into 1 unified PDF document.';
   } else if (t.id === 'split') {

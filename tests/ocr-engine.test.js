@@ -76,6 +76,11 @@ describe('OCR Engine & Text Layer Injection Tests', () => {
     // Verify resulting PDF loads and has intact pages
     const outputDoc = await PDFDocument.load(result.pdfBytes);
     assert.strictEqual(outputDoc.getPageCount(), 2);
+
+    // Verify bbox-based mock words are genuinely injected into the PDF text layer
+    const extracted = await pdfEngine.extractDocumentText(result.pdfBytes);
+    assert(extracted.includes('Invoice Total $1,250.00'), 'Page 1 OCR layer should be extractable');
+    assert(extracted.includes('Payment Received'), 'Page 2 OCR layer should be extractable');
   });
 
   test('applyOcr respects pageRange subset selection', async () => {
@@ -103,6 +108,9 @@ describe('OCR Engine & Text Layer Injection Tests', () => {
     assert.strictEqual(result.pagesOcr[0].pageNum, 2);
     assert.strictEqual(result.language, 'fra');
     assert(result.fullText.includes('Page2Only'));
+
+    const extracted = await pdfEngine.extractDocumentText(result.pdfBytes);
+    assert(extracted.includes('Page2Only'), 'Page 2 OCR layer should be extractable');
   });
 
   test('applyOcr handles fallback synthesis gracefully when no words recognized', async () => {

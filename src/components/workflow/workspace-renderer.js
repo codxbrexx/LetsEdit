@@ -65,7 +65,13 @@ export function getExecuteButtonLabel(manager) {
   if (id === 'organize') return `Save Organized PDF (${manager.organizePages.length} pages)`;
   if (['bates', 'bates-numbering', 'bates-numbering-pdf', 'bates-pdf'].includes(id)) return `${batchPrefix}Apply Bates Numbering`;
   if (['nup', 'n-up', 'nup-pdf'].includes(id)) return `${batchPrefix}Apply ${manager.nupConfig?.layout || manager.nupCount || 2}-Up Imposition`;
-  if (id === 'split-half') return `${batchPrefix}Split in Half (${manager.splitHalfDirection})`;
+  if (id === 'split-half') {
+    const extras = [];
+    if (manager.splitHalfBooklet) extras.push('booklet');
+    if (manager.splitHalfAutoExclude) extras.push('auto-exclude');
+    const detail = extras.length ? `${manager.splitHalfDirection}, ${extras.join(', ')}` : manager.splitHalfDirection;
+    return `${batchPrefix}Split in Half (${detail})`;
+  }
   if (id === 'alternate-mix') return 'Mix & Interleave Documents';
   if (id === 'html-to-pdf') return `${batchPrefix}Convert HTML to PDF`;
   if (id === 'word-to-pdf') return `${batchPrefix}Convert DOCX to PDF`;
@@ -311,8 +317,8 @@ export function renderToolWorkspace(manager) {
             <div class="workflow-cards-toolbar">
               <div style="display: flex; align-items: center; gap: 8px;">
                 <span style="font-weight: 600; font-size: 14px;">Book Scan Bisecting Preview</span>
-                <span style="font-size: 11px; color: #4f46e5; background: rgba(79, 70, 229, 0.1); padding: 3px 8px; border-radius: 6px; font-weight: 600; border: 1px solid rgba(79, 70, 229, 0.25);">
-                  ${manager.splitHalfDirection === 'vertical' ? 'Vertical cut (left and right)' : 'Horizontal cut (top and bottom)'}
+                <span id="split-half-mode-badge" style="font-size: 11px; color: #4f46e5; background: rgba(79, 70, 229, 0.1); padding: 3px 8px; border-radius: 6px; font-weight: 600; border: 1px solid rgba(79, 70, 229, 0.25);">
+                  ${manager.splitHalfDirection === 'vertical' ? 'Vertical cut (left and right)' : 'Horizontal cut (top and bottom)'}${manager.splitHalfBooklet ? ' · Booklet order' : ''}${manager.splitHalfAutoExclude ? ' · Auto-exclude' : ''}
                 </span>
               </div>
               <div style="font-size: 12px; color: var(--text-muted);">

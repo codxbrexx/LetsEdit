@@ -5,9 +5,9 @@
  */
 
 import { PDFDocument, PDFName, rgb } from 'pdf-lib';
-import { decompressStreamBytes } from '../pdf-redactor.js';
 import { hexToRgb } from '../../utils/helpers.js';
 import { CompressOps } from './operations/compress-ops.js';
+import { GrayscaleOps } from './operations/grayscale-ops.js';
 
 export class TransformOperations {
   /**
@@ -94,65 +94,15 @@ export class TransformOperations {
 
   /**
    * Converts a PDF to monochrome grayscale per Sejda Grayscale tool specifications.
+   * Delegates to GrayscaleOps for DeviceGray vector, image, mask, and nested resource conversion.
    */
-  static async convertToGrayscale(pdfBytes) {
-    const doc = await PDFDocument.load(pdfBytes);
-    const count = doc.getPageCount();
-
-    for (let i = 0; i < count; i++) {
-      const page = doc.getPage(i);
-      const contents = page.node.Contents();
-      if (!contents) continue;
-
-      const streamRefs = [];
-      if (contents.asArray) {
-        const arr = contents.asArray();
-        for (let j = 0; j < arr.length; j++) streamRefs.push(contents.get(j));
-      } else if (contents.size) {
-        for (let j = 0; j < contents.size(); j++) streamRefs.push(contents.get(j));
-      } else {
-        streamRefs.push(contents);
-      }
-
-      for (const ref of streamRefs) {
-        const stream = doc.context.lookup(ref);
-        if (!stream || !stream.getContents) continue;
-
-        const rawBytes = stream.getContents();
-        const decompressed = await decompressStreamBytes(rawBytes);
-        const text = new TextDecoder('latin1').decode(decompressed);
-
-        // Replace RGB fill (r g b rg) with DeviceGray (lum g)
-        let converted = text.replace(/([0-9]*\.?[0-9]+)\s+([0-9]*\.?[0-9]+)\s+([0-9]*\.?[0-9]+)\s+rg\b/g, (match, r, g, b) => {
-          const lum = Math.min(1, Math.max(0, 0.299 * parseFloat(r) + 0.587 * parseFloat(g) + 0.114 * parseFloat(b)));
-          return `${lum.toFixed(3)} g`;
-        });
-
-        // Replace RGB stroke (r g b RG) with DeviceGray (lum G)
-        converted = converted.replace(/([0-9]*\.?[0-9]+)\s+([0-9]*\.?[0-9]+)\s+([0-9]*\.?[0-9]+)\s+RG\b/g, (match, r, g, b) => {
-          const lum = Math.min(1, Math.max(0, 0.299 * parseFloat(r) + 0.587 * parseFloat(g) + 0.114 * parseFloat(b)));
-          return `${lum.toFixed(3)} G`;
-        });
-
-        // Replace CMYK fill (c m y k k) with DeviceGray
-        converted = converted.replace(/([0-9]*\.?[0-9]+)\s+([0-9]*\.?[0-9]+)\s+([0-9]*\.?[0-9]+)\s+([0-9]*\.?[0-9]+)\s+k\b/g, (match, c, m, y, k) => {
-          const lum = Math.min(1, Math.max(0, 1 - Math.min(1, parseFloat(c) * (1 - parseFloat(k)) + parseFloat(k))));
-          return `${lum.toFixed(3)} g`;
-        });
-
-        // Replace CMYK stroke (c m y k K) with DeviceGray
-        converted = converted.replace(/([0-9]*\.?[0-9]+)\s+([0-9]*\.?[0-9]+)\s+([0-9]*\.?[0-9]+)\s+([0-9]*\.?[0-9]+)\s+K\b/g, (match, c, m, y, k) => {
-          const lum = Math.min(1, Math.max(0, 1 - Math.min(1, parseFloat(c) * (1 - parseFloat(k)) + parseFloat(k))));
-          return `${lum.toFixed(3)} G`;
-        });
-
-        if (converted !== text) {
-          const newStream = doc.context.flateStream(new TextEncoder().encode(converted));
-          doc.context.assign(ref, newStream);
-        }
-      }
+  static async convertToGrayscale(pdfBytes, options = {}) {
+    const res = await GrayscaleOps.convertToGrayscale(pdfBytes, options);
+    if (options && options.withReport) return res;
+    if (res && res.pdfBytes) {
+      res.pdfBytes.report = res.report;
+      return res.pdfBytes;
     }
-
-    return await doc.save({ updateMetadata: false });
+    return res;
   }
 }

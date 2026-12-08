@@ -29,7 +29,7 @@ export async function processSingleDocument(manager, tool, file) {
 
   if (id === 'compress') {
     const res = await pdfEngine.compressPdf(primary.bytes, {
-      level: manager.compressLevel,
+      strength: manager.compressStrength,
       removeMetadata: !!manager.compressRemoveMetadata
     });
     manager.lastCompressReport = res.report;
@@ -40,7 +40,8 @@ export async function processSingleDocument(manager, tool, file) {
       metrics: {
         originalSize: res.originalSize,
         compressedSize: res.compressedSize,
-        savingsPercent: res.savingsPercent
+        savingsPercent: res.savingsPercent,
+        hasSignature: res.hasSignature
       }
     };
   } else if (['watermark', 'watermark-pdf', 'add-watermark'].includes(id)) {
@@ -217,7 +218,9 @@ export async function processSingleDocument(manager, tool, file) {
     const halvedBytes = await PageOperations.splitInHalf(primary.bytes, manager.splitHalfDirection, {
       fraction: manager.splitHalfPercent / 100,
       excludePages: manager.splitHalfExclude,
-      rightToLeft: manager.splitHalfRightToLeft
+      rightToLeft: manager.splitHalfRightToLeft,
+      autoExclude: manager.splitHalfAutoExclude,
+      booklet: manager.splitHalfBooklet
     });
     return {
       name: `Halved_${primary.name}`,
@@ -655,6 +658,7 @@ export async function executeAction(manager) {
       });
 
       const batchZip = new JSZip();
+      const names = new Set();
       for (let i = 0; i < manager.uploadedFiles.length; i++) {
         if (batchProgressModal.isCancelled) {
           Toast.info('Batch processing cancelled');
@@ -670,14 +674,19 @@ export async function executeAction(manager) {
 
         try {
           const res = await processSingleDocument(manager, t, f);
+          const output = res?.bytes || (res?.blob && await res.blob.arrayBuffer());
+          if (!output?.byteLength) throw new Error('The tool produced an empty file.');
+          const extension = res.name.match(/\.[^./]+$/)?.[0] || '';
+          const stem = res.name.slice(0, res.name.length - extension.length);
+          let name = res.name;
+          let suffix = 2;
+          while (names.has(name.toLowerCase())) name = `${stem}_${suffix++}${extension}`;
+          names.add(name.toLowerCase());
+          batchZip.file(name, output);
+
           let metric = null;
-          if (res && res.metrics && res.metrics.savingsPercent) {
+          if (res.metrics?.savingsPercent) {
             metric = `-${res.metrics.savingsPercent}%`;
-          }
-          if (res && res.bytes) {
-            batchZip.file(res.name, res.bytes);
-          } else if (res && res.blob) {
-            batchZip.file(res.name, await res.blob.arrayBuffer());
           }
           batchProgressModal.completeFile(i, { metric });
         } catch (err) {
@@ -689,10 +698,11 @@ export async function executeAction(manager) {
       if (!batchProgressModal.isCancelled) {
         batchProgressModal.finish();
       }
+      if (names.size === 0) throw new Error('No files were completed.');
 
       const zipBlob = await batchZip.generateAsync({ type: 'blob' });
       manager.processedBlob = zipBlob;
-      manager.processedFilename = `Batch_${t.id}_${manager.uploadedFiles.length}_files.zip`;
+      manager.processedFilename = `Batch_${t.id}_${names.size}_files.zip`;
     } else if (t.id === 'merge') {
       if (manager.uploadedFiles.length > 1) {
         batchProgressModal.startBatch({

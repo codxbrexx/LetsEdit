@@ -56,7 +56,6 @@ export class ToolWorkflowManager {
     this.stage = 'upload'; // 'upload' | 'workspace' | 'complete'
 
     // Tool specific configurations
-    this.compressLevel = 'recommended';
     this.splitMode = 'ranges'; // 'ranges' | 'all' | 'size' | 'bookmarks'
     this.splitRange = '1-2';
     this.extractRange = '1';
@@ -98,6 +97,9 @@ export class ToolWorkflowManager {
     this.splitHalfPercent = 50;
     this.splitHalfExclude = '';
     this.splitHalfRightToLeft = false;
+    this.splitHalfAutoExclude = false;
+    this.splitHalfBooklet = false;
+    this.splitHalfAutoExcludedPages = [];
     this.flipDirection = 'horizontal';
     this.grayscalePreviewActive = true;
     this.extractedTextPreview = '';
@@ -187,6 +189,9 @@ export class ToolWorkflowManager {
     this.splitHalfPercent = 50;
     this.splitHalfExclude = '';
     this.splitHalfRightToLeft = false;
+    this.splitHalfAutoExclude = false;
+    this.splitHalfBooklet = false;
+    this.splitHalfAutoExcludedPages = [];
 
     document.body.classList.remove('show-landing', 'show-studio');
     document.body.classList.add('show-tool-workflow');

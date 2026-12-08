@@ -8,6 +8,7 @@
 
 import { parseJsonBody, sendJson } from '../db.js';
 import { GrayscaleOps } from '../../src/core/engine/operations/grayscale-ops.js';
+import { PageRangeError } from '../../src/utils/page-range.js';
 
 export async function handleGrayscaleRequest(req, res, pathname = null, method = null) {
   const urlObj = req.url ? new URL(req.url, 'http://localhost') : { pathname: '' };
@@ -41,12 +42,17 @@ export async function handleGrayscaleRequest(req, res, pathname = null, method =
       const inputBuffer = Buffer.from(body.pdfBase64, 'base64');
       const mode = body.mode || 'standard';
       const preserveBlackText = body.preserveBlackText !== false;
-      const targetPage = Number(body.pageNum || 1);
+      const targetPage = body.pageNum === undefined ? 1 : Number(body.pageNum);
+      if (!Number.isInteger(targetPage) || targetPage < 1) {
+        return sendJson(res, 400, { success: false, error: 'pageNum must be a positive integer' });
+      }
+      const jpegQuality = Number.isFinite(body.jpegQuality) ? Number(body.jpegQuality) : undefined;
 
       const result = await GrayscaleOps.convertToGrayscale(inputBuffer, {
         mode,
         preserveBlackText,
-        pageRange: [targetPage]
+        pageRange: [targetPage],
+        jpegQuality
       });
 
       return sendJson(res, 200, {
@@ -56,7 +62,8 @@ export async function handleGrayscaleRequest(req, res, pathname = null, method =
         pdfBase64: Buffer.from(result.pdfBytes).toString('base64')
       });
     } catch (err) {
-      return sendJson(res, 500, { success: false, error: err.message });
+      const status = err instanceof PageRangeError ? 400 : 500;
+      return sendJson(res, status, { success: false, error: err.message });
     }
   }
 
@@ -72,11 +79,13 @@ export async function handleGrayscaleRequest(req, res, pathname = null, method =
       const mode = body.mode || 'standard';
       const preserveBlackText = body.preserveBlackText !== false;
       const pageRange = body.pageRange || 'all';
+      const jpegQuality = Number.isFinite(body.jpegQuality) ? Number(body.jpegQuality) : undefined;
 
       const result = await GrayscaleOps.convertToGrayscale(inputBuffer, {
         mode,
         preserveBlackText,
-        pageRange
+        pageRange,
+        jpegQuality
       });
 
       const convertedBuf = Buffer.from(result.pdfBytes);
@@ -87,7 +96,8 @@ export async function handleGrayscaleRequest(req, res, pathname = null, method =
         report: result.report
       });
     } catch (err) {
-      return sendJson(res, 500, { success: false, error: err.message });
+      const status = err instanceof PageRangeError ? 400 : 500;
+      return sendJson(res, status, { success: false, error: err.message });
     }
   }
 

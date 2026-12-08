@@ -25,47 +25,44 @@ import {
 } from 'pdf-lib';
 
 export const COMPRESSION_LEVELS = {
-  // maxEdge = longest allowed pixel edge of an image, quality = JPEG quality (0-1)
-  less: { quality: 0.85, maxEdge: 3200, minSaving: 0.05 },
-  recommended: { quality: 0.68, maxEdge: 1800, minSaving: 0.05 },
-  extreme: { quality: 0.45, maxEdge: 1100, minSaving: 0.02 }
+  less: 20,
+  recommended: 50,
+  extreme: 100
 };
+
+export function maxCompressionStrength(byteLength, pageCount) {
+  const kibPerPage = byteLength / Math.max(1, pageCount || 1) / 1024;
+  if (kibPerPage < 96) return 0;
+  if (kibPerPage < 256) return 50;
+  if (kibPerPage < 512) return 70;
+  if (kibPerPage < 1024) return 85;
+  return 100;
+}
 
 export function normalizeCompressOptions(options) {
   let opts = options;
   if (typeof opts === 'string') opts = { level: opts };
   opts = opts || {};
   let level = opts.level || opts.quality;
-  if (typeof level !== 'string' || !COMPRESSION_LEVELS[level]) {
+  if (!Object.hasOwn(COMPRESSION_LEVELS, level)) {
     if (level === 'low') level = 'extreme';
     else if (level === 'high') level = 'less';
     else level = 'recommended';
   }
   return {
     level,
+    strength: Number.isFinite(opts.strength) ? Math.round(opts.strength) : COMPRESSION_LEVELS[level],
     removeMetadata: !!opts.removeMetadata,
-    imageCodec: opts.imageCodec === undefined ? defaultBrowserImageCodec : opts.imageCodec,
+    imageCodec: opts.imageCodec === undefined
+      ? (typeof document === 'undefined' ? null : defaultBrowserImageCodec)
+      : opts.imageCodec,
     onProgress: typeof opts.onProgress === 'function' ? opts.onProgress : null
   };
 }
 
 async function pipeThrough(bytes, stream) {
-  const writer = stream.writable.getWriter();
-  writer.write(bytes);
-  writer.close();
-  const reader = stream.readable.getReader();
-  const chunks = [];
-  let total = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    chunks.push(value);
-    total += value.length;
-  }
-  const out = new Uint8Array(total);
-  let off = 0;
-  for (const c of chunks) { out.set(c, off); off += c.length; }
-  return out;
+  const response = new Response(new Blob([bytes]).stream().pipeThrough(stream));
+  return new Uint8Array(await response.arrayBuffer());
 }
 
 export const flateCompress = (bytes) => pipeThrough(bytes, new CompressionStream('deflate'));
@@ -85,7 +82,10 @@ export async function defaultBrowserImageCodec(input, { width, height, maxEdge, 
 
   let bitmap;
   if (input.jpeg) {
-    bitmap = await createImageBitmap(new Blob([input.jpeg], { type: 'image/jpeg' }));
+    bitmap = await createImageBitmap(new Blob([input.jpeg], { type: 'image/jpeg' }), {
+      imageOrientation: 'none',
+      colorSpaceConversion: 'none'
+    });
   } else {
     const rgba = new Uint8ClampedArray(width * height * 4);
     const { raw, channels } = input;
@@ -157,14 +157,19 @@ function colorSpaceName(context, dict) {
 }
 
 /** Recompress eligible images in-place. Returns count/bytes saved. */
-async function recompressImages(doc, cfg, level) {
+async function recompressImages(doc, cfg, strength) {
   const { context } = doc;
   const stats = { images: 0, recompressed: 0, bytesSaved: 0 };
   const entries = [];
+  const masks = new Set();
   for (const [ref, obj] of context.enumerateIndirectObjects()) {
     if (!(obj instanceof PDFRawStream)) continue;
     if (nameOf(obj.dict.get(PDFName.of('Subtype'))) !== 'Image') continue;
     entries.push([ref, obj]);
+    for (const key of ['SMask', 'Mask']) {
+      const mask = obj.dict.get(PDFName.of(key));
+      if (mask instanceof PDFRef) masks.add(mask);
+    }
   }
 
   let done = 0;
@@ -174,7 +179,9 @@ async function recompressImages(doc, cfg, level) {
     try {
       // Skip stencil masks, images with soft masks / colour-key masks, indexed & CMYK spaces.
       if (dict.get(PDFName.of('ImageMask'))?.toString() === 'true') continue;
-      if (dict.has(PDFName.of('SMask')) || dict.has(PDFName.of('Mask'))) continue;
+      if (masks.has(ref) || ['SMask', 'Mask', 'SMaskInData', 'Decode', 'DecodeParms'].some(
+        key => dict.has(PDFName.of(key))
+      )) continue;
 
       const width = numberOf(context, dict.get(PDFName.of('Width')));
       const height = numberOf(context, dict.get(PDFName.of('Height')));
@@ -184,42 +191,35 @@ async function recompressImages(doc, cfg, level) {
       const bpc = numberOf(context, dict.get(PDFName.of('BitsPerComponent')));
       const filters = filtersOf(dict);
       const original = stream.getContents();
+      if (original.length < 16 * 1024 || width * height < 40_000 || bpc !== 8) continue;
       let input = null;
 
       if (filters.length === 1 && filters[0] === 'DCTDecode') {
         input = { jpeg: original, channels: cs === 'DeviceGray' ? 1 : 3 };
-      } else if (filters.length === 1 && filters[0] === 'FlateDecode' && bpc === 8) {
-        const parms = dict.get(PDFName.of('DecodeParms'));
-        const predictor = parms instanceof PDFDict ? numberOf(context, parms.get(PDFName.of('Predictor'))) : undefined;
-        if (predictor && predictor > 1) continue; // PNG predictors: leave untouched
-        // Tiny images are not worth re-encoding.
-        if (width * height < 40000) continue;
+      } else if (filters.length === 1 && filters[0] === 'FlateDecode') {
         const channels = cs === 'DeviceGray' ? 1 : 3;
         const raw = await flateDecompress(original);
-        if (raw.length < width * height * channels) continue;
+        if (raw.length !== width * height * channels) continue;
         input = { raw, channels };
       } else {
         continue;
       }
 
-      const out = await cfg.imageCodec(input, {
-        width, height, maxEdge: level.maxEdge, quality: level.quality
-      });
+      const sourceEdge = Math.max(width, height);
+      const maxEdge = Math.max(4200 - (24 * strength), Math.ceil(sourceEdge * 2 / 3));
+      const quality = 0.92 - (0.0026 * strength);
+      const out = await cfg.imageCodec(input, { width, height, maxEdge, quality });
       if (!out || !out.bytes) continue;
 
       const gain = original.length - out.bytes.length;
-      if (gain <= original.length * level.minSaving) continue;
+      if (gain <= original.length * 0.05) continue;
 
-      const newDict = context.obj({
-        Type: 'XObject',
-        Subtype: 'Image',
-        Width: out.width,
-        Height: out.height,
-        ColorSpace: out.channels === 1 ? 'DeviceGray' : 'DeviceRGB',
-        BitsPerComponent: 8,
-        Filter: 'DCTDecode',
-        Length: out.bytes.length
-      });
+      const newDict = dict.clone(context);
+      newDict.set(PDFName.of('Width'), PDFNumber.of(out.width));
+      newDict.set(PDFName.of('Height'), PDFNumber.of(out.height));
+      newDict.set(PDFName.of('ColorSpace'), PDFName.of(out.channels === 1 ? 'DeviceGray' : 'DeviceRGB'));
+      newDict.set(PDFName.of('Filter'), PDFName.of('DCTDecode'));
+      newDict.set(PDFName.of('Length'), PDFNumber.of(out.bytes.length));
       context.assign(ref, PDFRawStream.of(newDict, out.bytes));
       stats.recompressed++;
       stats.bytesSaved += gain;
@@ -296,7 +296,6 @@ export class CompressOps {
 
   static async compressPdf(pdfBytes, options = {}) {
     const cfg = normalizeCompressOptions(options);
-    const level = COMPRESSION_LEVELS[cfg.level];
     const original = pdfBytes instanceof Uint8Array ? pdfBytes : new Uint8Array(pdfBytes);
     const originalSize = original.byteLength;
 
@@ -305,6 +304,19 @@ export class CompressOps {
     if (doc.isEncrypted) {
       throw new Error('This PDF is password-protected. Unlock it first, then compress.');
     }
+    const maxStrength = maxCompressionStrength(originalSize, doc.getPageCount());
+    const hasSignature = doc.context.enumerateIndirectObjects().some(([, obj]) =>
+      obj instanceof PDFDict && obj.has(PDFName.of('Contents')) &&
+      doc.context.lookup(obj.get(PDFName.of('ByteRange'))) instanceof PDFArray
+    );
+    if (hasSignature) {
+      return {
+        bytes: original, compressedBytes: original, originalSize, compressedSize: originalSize,
+        savingsPercent: 0, level: cfg.level, strength: 0, maxStrength, keptOriginal: true, hasSignature,
+        report: { imagesFound: 0, imagesRecompressed: 0, imageBytesSaved: 0, streamsDeflated: 0, orphanObjectsRemoved: 0 }
+      };
+    }
+    const strength = cfg.imageCodec ? Math.max(0, Math.min(cfg.strength, maxStrength)) : 0;
 
     if (cfg.removeMetadata) {
       const info = doc.context.trailerInfo;
@@ -312,13 +324,13 @@ export class CompressOps {
       doc.catalog.delete(PDFName.of('Metadata'));
     }
 
-    const imageStats = cfg.imageCodec
-      ? await recompressImages(doc, cfg, level)
+    const imageStats = strength > 0
+      ? await recompressImages(doc, cfg, strength)
       : { images: 0, recompressed: 0, bytesSaved: 0 };
     const deflated = await deflateRawStreams(doc);
     const removedObjects = collectGarbage(doc);
 
-    const packed = await doc.save({ useObjectStreams: true, addDefaultPage: false, updateMetadata: false });
+    const packed = await doc.save({ useObjectStreams: true, addDefaultPage: false, updateFieldAppearances: false });
 
     let bytes = packed;
     let keptOriginal = false;
@@ -336,7 +348,10 @@ export class CompressOps {
       compressedSize,
       savingsPercent: originalSize > 0 ? Math.round((savings / originalSize) * 100) : 0,
       level: cfg.level,
+      strength,
+      maxStrength,
       keptOriginal,
+      hasSignature,
       report: {
         imagesFound: imageStats.images,
         imagesRecompressed: imageStats.recompressed,

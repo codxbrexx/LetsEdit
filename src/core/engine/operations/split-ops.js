@@ -257,38 +257,43 @@ export class SplitOps {
   }
 
   /**
-   * Slices each page down the middle (Sejda Split in Half tool).
+   * Analyzes page dimensions and exclusions for Split in Half without generating output bytes.
    */
-  static async splitInHalf(rawBytes, direction = 'vertical', { fraction = 0.5, rightToLeft = false, excludePages = '' } = {}) {
-    if (!rawBytes) throw new Error('No PDF loaded');
-    if (!['vertical', 'horizontal'].includes(direction) || !Number.isFinite(fraction) || fraction <= 0 || fraction >= 1) {
-      throw new Error('Choose a split direction and a split position between 0% and 100%.');
-    }
+  static async analyzeSplitInHalf(rawBytes, direction = 'vertical', options = {}) {
+    const { report } = await prepareSplitInHalfPlan(rawBytes, direction, options);
+    return report;
+  }
 
-    const sourceDoc = await PDFDocument.load(rawBytes);
+  /**
+   * Slices each page down the middle (Sejda Split in Half tool), with optional
+   * automatic single/cover page exclusion and saddle-stitch booklet re-pagination.
+   */
+  static async splitInHalf(rawBytes, direction = 'vertical', options = {}) {
+    const {
+      sourceDoc,
+      indices,
+      metrics,
+      excluded,
+      fraction,
+      rightToLeft,
+      isBooklet,
+      report
+    } = await prepareSplitInHalfPlan(rawBytes, direction, options);
+
     const finalDoc = await PDFDocument.create();
-    const indices = sourceDoc.getPageIndices();
-    const excluded = new Set(excludePages.trim() ? parsePageRange(excludePages, indices.length) : []);
     const copies = await finalDoc.copyPages(sourceDoc, indices.flatMap(i => excluded.has(i) ? [i] : [i, i]));
     let nextCopy = 0;
+    const entries = [];
 
     for (const i of indices) {
       const first = copies[nextCopy++];
       if (excluded.has(i)) {
-        finalDoc.addPage(first);
+        entries.push({ excluded: true, page: first });
         continue;
       }
 
       const second = copies[nextCopy++];
-      const media = first.getMediaBox();
-      const crop = first.getCropBox();
-      const x = Math.max(media.x, crop.x);
-      const y = Math.max(media.y, crop.y);
-      const width = Math.min(media.x + media.width, crop.x + crop.width) - x;
-      const height = Math.min(media.y + media.height, crop.y + crop.height) - y;
-      if (width <= 0 || height <= 0) throw new Error(`Page ${i + 1} has no visible area to split.`);
-
-      const rotation = ((first.getRotation().angle % 360) + 360) % 360;
+      const { x, y, width, height, rotation } = metrics[i];
       const vertical = direction === 'vertical';
       const splitX = vertical === (rotation % 180 === 0);
       const lowFirst = vertical ? rotation < 180 : rotation === 90 || rotation === 180;
@@ -304,12 +309,24 @@ export class SplitOps {
         // Optional boxes now default to the new visible boundaries.
         for (const name of ['BleedBox', 'TrimBox', 'ArtBox']) page.node.delete(PDFName.of(name));
       }
-      if (vertical && rightToLeft) finalDoc.addPage(second);
-      finalDoc.addPage(first);
-      if (!vertical || !rightToLeft) finalDoc.addPage(second);
+      const pair = vertical && rightToLeft ? [second, first] : [first, second];
+      entries.push({ excluded: false, pair });
     }
 
-    return finalDoc.save();
+    const orderedPages = isBooklet
+      ? reorderBookletEntries(entries)
+      : entries.flatMap(entry => (entry.excluded ? [entry.page] : entry.pair));
+
+    for (const page of orderedPages) {
+      finalDoc.addPage(page);
+    }
+
+    const bytes = await finalDoc.save();
+    Object.defineProperty(bytes, 'report', {
+      value: report,
+      enumerable: false
+    });
+    return bytes;
   }
 
   /** Compatibility entry point for two-file Studio mixes. */
@@ -448,4 +465,238 @@ export class SplitOps {
 
     return results;
   }
+}
+
+/**
+ * Validates Split in Half inputs and resolves manual + automatic exclusions and report metadata.
+ */
+async function prepareSplitInHalfPlan(rawBytes, direction = 'vertical', options = {}) {
+  const {
+    fraction = 0.5,
+    rightToLeft = false,
+    excludePages = '',
+    autoExclude = false,
+    booklet = undefined,
+    bookletMode = undefined
+  } = options || {};
+
+  if (!rawBytes) throw new Error('No PDF loaded');
+  if (!['vertical', 'horizontal'].includes(direction) || !Number.isFinite(fraction) || fraction <= 0 || fraction >= 1) {
+    throw new Error('Choose a split direction and a split position between 0% and 100%.');
+  }
+
+  const autoExcludeMode = normalizeAutoExcludeMode(autoExclude);
+  const isBooklet = resolveBookletEnabled(booklet, bookletMode);
+  const sourceDoc = await PDFDocument.load(rawBytes);
+  const pages = sourceDoc.getPages();
+  const indices = sourceDoc.getPageIndices();
+  const metrics = pages.map((page, index) => getVisiblePageMetrics(page, direction, index));
+  const manualExcluded = parseManualExcludedPages(excludePages, indices.length);
+  const autoExcluded = detectAutoExcludedIndices(metrics, manualExcluded, autoExcludeMode);
+  const excluded = new Set([...manualExcluded, ...autoExcluded]);
+  const splitPageCount = indices.length - excluded.size;
+
+  const report = {
+    inputPageCount: indices.length,
+    outputPageCount: excluded.size + splitPageCount * 2,
+    direction,
+    fraction,
+    rightToLeft: Boolean(rightToLeft),
+    booklet: isBooklet,
+    autoExclude: autoExcludeMode !== 'off',
+    manualExcludedPages: [...manualExcluded].sort((a, b) => a - b).map(i => i + 1),
+    autoExcludedPages: [...autoExcluded].sort((a, b) => a - b).map(i => i + 1),
+    excludedPages: [...excluded].sort((a, b) => a - b).map(i => i + 1)
+  };
+
+  return {
+    sourceDoc,
+    indices,
+    metrics,
+    excluded,
+    fraction,
+    rightToLeft: Boolean(rightToLeft),
+    isBooklet,
+    report
+  };
+}
+
+/**
+ * Normalizes automatic exclusion option values to 'off' | 'all' | 'covers'.
+ */
+function normalizeAutoExcludeMode(autoExclude) {
+  if (typeof autoExclude === 'boolean') return autoExclude ? 'all' : 'off';
+  if (typeof autoExclude === 'string') {
+    const norm = autoExclude.trim().toLowerCase();
+    if (!norm || ['false', 'off', 'none', '0'].includes(norm)) return 'off';
+    if (['true', 'on', '1', 'auto', 'all', 'non-spread', 'single'].includes(norm)) return 'all';
+    if (['covers', 'cover', 'edges'].includes(norm)) return 'covers';
+    throw new Error(`Unsupported autoExclude mode "${autoExclude}".`);
+  }
+  return autoExclude ? 'all' : 'off';
+}
+
+/**
+ * Resolves boolean or string booklet / bookletMode options into a boolean flag.
+ */
+function resolveBookletEnabled(booklet, bookletMode) {
+  if (booklet !== undefined && booklet !== null) {
+    if (typeof booklet === 'boolean') return booklet;
+    if (typeof booklet === 'string') {
+      const norm = booklet.trim().toLowerCase();
+      if (!norm || ['false', 'off', 'none', '0', 'normal', 'sequential'].includes(norm)) return false;
+      if (['true', 'on', '1', 'booklet', 'saddle-stitch', 'saddle', 'repaginate'].includes(norm)) return true;
+      throw new Error(`Unsupported booklet option "${booklet}".`);
+    }
+    return Boolean(booklet);
+  }
+  if (typeof bookletMode === 'boolean') return bookletMode;
+  if (typeof bookletMode === 'string') {
+    const norm = bookletMode.trim().toLowerCase();
+    if (!norm || ['none', 'off', 'false', '0', 'normal', 'sequential'].includes(norm)) return false;
+    if (['true', 'on', '1', 'booklet', 'saddle-stitch', 'saddle', 'repaginate'].includes(norm)) return true;
+    throw new Error(`Unsupported booklet mode "${bookletMode}".`);
+  }
+  return Boolean(bookletMode);
+}
+
+/**
+ * Parses manual excludePages without treating empty expressions as "all pages".
+ */
+function parseManualExcludedPages(excludePages, totalPages) {
+  if (excludePages === null || excludePages === undefined) return new Set();
+  if (typeof excludePages === 'string' && !excludePages.trim()) return new Set();
+  if (Array.isArray(excludePages) && excludePages.length === 0) return new Set();
+  if (totalPages < 1) return new Set();
+  return new Set(parsePageRange(excludePages, totalPages));
+}
+
+/**
+ * Computes visible bounds (CropBox intersected with MediaBox) and rotated dimensions along the split axis.
+ */
+function getVisiblePageMetrics(page, direction, pageIndex) {
+  const media = page.getMediaBox();
+  const crop = page.getCropBox();
+  const x = Math.max(media.x, crop.x);
+  const y = Math.max(media.y, crop.y);
+  const width = Math.min(media.x + media.width, crop.x + crop.width) - x;
+  const height = Math.min(media.y + media.height, crop.y + crop.height) - y;
+  if (width <= 0 || height <= 0) {
+    throw new Error(`Page ${pageIndex + 1} has no visible area to split.`);
+  }
+  const rotation = ((page.getRotation().angle % 360) + 360) % 360;
+  const rotated90 = rotation % 180 !== 0;
+  const visualWidth = rotated90 ? height : width;
+  const visualHeight = rotated90 ? width : height;
+  const vertical = direction === 'vertical';
+  const splitSpan = vertical ? visualWidth : visualHeight;
+  const crossSpan = vertical ? visualHeight : visualWidth;
+  return {
+    index: pageIndex,
+    x,
+    y,
+    width,
+    height,
+    rotation,
+    visualWidth,
+    visualHeight,
+    splitSpan,
+    crossSpan,
+    aspect: splitSpan / crossSpan
+  };
+}
+
+function medianOf(values) {
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+}
+
+/**
+ * Detects non-spread / single pages (such as narrower portrait covers) relative to spread geometry.
+ */
+function detectAutoExcludedIndices(metrics, manualExcluded, mode) {
+  if (mode === 'off' || metrics.length < 2) return new Set();
+
+  const candidateMetrics = metrics.filter(m => !manualExcluded.has(m.index));
+  const refPool = candidateMetrics.length >= 2 ? candidateMetrics : metrics;
+  if (refPool.length < 2) return new Set();
+
+  const spreadOriented = refPool.filter(m => m.aspect >= 1.05);
+  const nonSpreadOriented = refPool.filter(m => m.aspect < 1.05);
+
+  let refSplit;
+  let refAspect;
+  if (spreadOriented.length > 0 && nonSpreadOriented.length > 0) {
+    refSplit = medianOf(spreadOriented.map(m => m.splitSpan));
+    refAspect = medianOf(spreadOriented.map(m => m.aspect));
+  } else {
+    const sortedSplits = refPool.map(m => m.splitSpan).sort((a, b) => a - b);
+    const sortedAspects = refPool.map(m => m.aspect).sort((a, b) => a - b);
+    const p75Idx = Math.min(refPool.length - 1, Math.round((refPool.length - 1) * 0.75));
+    refSplit = sortedSplits[p75Idx];
+    refAspect = sortedAspects[p75Idx];
+  }
+
+  const autoExcluded = new Set();
+  for (const m of candidateMetrics) {
+    if (mode === 'covers' && m.index !== 0 && m.index !== metrics.length - 1) continue;
+    const splitRatio = m.splitSpan / refSplit;
+    const aspectRatio = m.aspect / refAspect;
+    if (splitRatio < 0.75 || aspectRatio < 0.75) {
+      autoExcluded.add(m.index);
+    }
+  }
+  return autoExcluded;
+}
+
+/**
+ * Re-paginates split saddle-stitch booklet spreads (e.g. [12,1], [2,11], [10,3], [4,9]...)
+ * into sequential reading order while preserving excluded front/back covers around the booklet.
+ */
+function reorderBookletEntries(entries) {
+  const spreadItems = [];
+  const leadingExcluded = [];
+  let pendingExcluded = [];
+
+  for (const entry of entries) {
+    if (entry.excluded) {
+      if (spreadItems.length === 0) {
+        leadingExcluded.push(entry.page);
+      } else {
+        pendingExcluded.push(entry.page);
+      }
+      continue;
+    }
+    spreadItems.push({
+      pair: entry.pair,
+      precedingExcluded: pendingExcluded
+    });
+    pendingExcluded = [];
+  }
+
+  const trailingExcluded = pendingExcluded;
+  if (spreadItems.length === 0) {
+    return leadingExcluded;
+  }
+
+  const firstHalf = [];
+  const secondHalf = [];
+  for (let k = 0; k < spreadItems.length; k++) {
+    const { pair: [firstInOrder, secondInOrder], precedingExcluded } = spreadItems[k];
+    for (const page of precedingExcluded) {
+      firstHalf.push(page);
+    }
+    if (k % 2 === 0) {
+      // Front sheet face (even 0-based spread index): [highPage, lowPage], e.g. [12, 1].
+      firstHalf.push(secondInOrder);
+      secondHalf.unshift(firstInOrder);
+    } else {
+      // Back sheet face (odd 0-based spread index): [lowPage, highPage], e.g. [2, 11].
+      firstHalf.push(firstInOrder);
+      secondHalf.unshift(secondInOrder);
+    }
+  }
+
+  return [...leadingExcluded, ...firstHalf, ...secondHalf, ...trailingExcluded];
 }

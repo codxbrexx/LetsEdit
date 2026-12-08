@@ -8,9 +8,29 @@
 import { parsePageRange } from '../../utils/page-range.js';
 import { extractPagesFromBytes, extractLinesFromDoc, formatPagesAsText, detectTitleFromLines } from './text-extract.js';
 import { ownedBytes } from '../../utils/pdfjs-helpers.js';
-import { PDFDocument, PDFName, PDFArray, PDFRawStream, PDFStream, StandardFonts, rgb } from 'pdf-lib';
+import {
+  PDFDocument,
+  PDFName,
+  PDFArray,
+  PDFRawStream,
+  PDFStream,
+  PDFHexString,
+  PDFNumber,
+  PDFOperator,
+  StandardFonts,
+  TextRenderingMode,
+  pushGraphicsState,
+  popGraphicsState,
+  beginText,
+  endText,
+  setFontAndSize,
+  setTextMatrix,
+  setTextRenderingMode,
+  showText
+} from 'pdf-lib';
 import { uint8ArrayToBase64 } from '../../utils/helpers.js';
 import { decompressStreamBytes, pdfHexToString } from '../pdf-redactor.js';
+import './safe-text.js';
 
 export const SUPPORTED_OCR_LANGUAGES = [
   { code: 'eng', name: 'English (Standard)', script: 'Latin' },
@@ -56,6 +76,566 @@ export async function ensureTesseractWorker() {
   });
 
   return tesseractLoadingPromise;
+}
+
+const RTL_CHAR_RE = /[\u0590-\u05FF\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]/;
+const COMBINING_MARK_RE = /\p{M}/u;
+
+function clamp(val, min, max) {
+  return Math.max(min, Math.min(max, val));
+}
+
+function median(values) {
+  if (!values || values.length === 0) return 0;
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+}
+
+function estimateCharWidthUnits(ch) {
+  const cp = ch.codePointAt(0);
+  if (ch === ' ' || ch === '\t') return 278;
+  if (cp >= 0x1100 && (
+    (cp >= 0x1100 && cp <= 0x11FF) ||
+    (cp >= 0x2E80 && cp <= 0x9FFF) ||
+    (cp >= 0xAC00 && cp <= 0xD7AF) ||
+    (cp >= 0xF900 && cp <= 0xFAFF) ||
+    (cp >= 0xFF01 && cp <= 0xFF60) ||
+    (cp >= 0x20000 && cp <= 0x2FA1F)
+  )) {
+    return 1000;
+  }
+  if ('iIl1!|.,:;\'"`'.includes(ch)) return 278;
+  if ('mwMW@#%&'.includes(ch)) return 778;
+  return 556;
+}
+
+function estimateFallbackWidth(text, fontSize) {
+  let units = 0;
+  for (const ch of text) units += estimateCharWidthUnits(ch);
+  return Math.max(fontSize * 0.4, (units / 1000) * fontSize);
+}
+
+/**
+ * Convert logical RTL letter runs into visual LTR glyph order so PDF text streams
+ * reconstruct logical text under Poppler and PDF.js BiDi extraction.
+ */
+function toVisualRtlText(text) {
+  if (!RTL_CHAR_RE.test(text)) return text;
+  const clusters = [];
+  for (const ch of text) {
+    if (COMBINING_MARK_RE.test(ch) && clusters.length > 0) {
+      clusters[clusters.length - 1] += ch;
+    } else {
+      clusters.push(ch);
+    }
+  }
+  let out = '';
+  let i = 0;
+  while (i < clusters.length) {
+    if (RTL_CHAR_RE.test(clusters[i])) {
+      let j = i + 1;
+      while (j < clusters.length && RTL_CHAR_RE.test(clusters[j])) j++;
+      for (let k = j - 1; k >= i; k--) out += clusters[k];
+      i = j;
+    } else {
+      out += clusters[i];
+      i++;
+    }
+  }
+  return out;
+}
+
+function isPredominantlyRtl(words) {
+  let rtlCount = 0;
+  let ltrCount = 0;
+  for (const w of words) {
+    for (const ch of w.text) {
+      if (RTL_CHAR_RE.test(ch)) rtlCount++;
+      else if (/\p{L}/u.test(ch)) ltrCount++;
+    }
+  }
+  return rtlCount > ltrCount;
+}
+
+function toUtf16BeHex(cp) {
+  if (cp <= 0xFFFF) {
+    return cp.toString(16).toUpperCase().padStart(4, '0');
+  }
+  const v = cp - 0x10000;
+  const hi = 0xD800 + (v >> 10);
+  const lo = 0xDC00 + (v & 0x3FF);
+  return hi.toString(16).toUpperCase().padStart(4, '0') + lo.toString(16).toUpperCase().padStart(4, '0');
+}
+
+/**
+ * Creates per-page Type 3 /ToUnicode fonts on demand for invisible (3 Tr) Unicode text
+ * that WinAnsi standard fonts cannot encode (CJK, Cyrillic, Arabic, extended Latin).
+ */
+function createType3UnicodeWriter(doc, page) {
+  const ctx = doc.context;
+  const banks = [];
+
+  const getBankForChar = (ch) => {
+    for (const bank of banks) {
+      if (bank.charToCode.has(ch)) return bank;
+    }
+    let bank = banks[banks.length - 1];
+    if (!bank || bank.chars.length >= 254) {
+      bank = {
+        index: banks.length,
+        chars: [],
+        charToCode: new Map(),
+        fontRef: null,
+        fontKey: null
+      };
+      bank.fontRef = ctx.register(ctx.obj({ Type: PDFName.of('Font'), Subtype: PDFName.of('Type3') }));
+      bank.fontKey = page.node.newFontDictionary(`OcrU${bank.index}`, bank.fontRef);
+      banks.push(bank);
+    }
+    // Reserve code 1 for a uniform metric anchor (width 556) so all Type 3 banks
+    // share identical FirstChar metrics in Poppler regardless of glyph widths.
+    const code = bank.chars.length + 2;
+    bank.chars.push(ch);
+    bank.charToCode.set(ch, code);
+    return bank;
+  };
+
+  return {
+    encodeRuns(text, fontSize) {
+      const runs = [];
+      for (const ch of text) {
+        const bank = getBankForChar(ch);
+        const code = bank.charToCode.get(ch);
+        const hex = code.toString(16).padStart(2, '0');
+        const charW = (estimateCharWidthUnits(ch) / 1000) * fontSize;
+        const last = runs[runs.length - 1];
+        if (last && last.fontKey === bank.fontKey) {
+          last.hex += hex;
+          last.width += charW;
+        } else {
+          runs.push({ fontKey: bank.fontKey, hex, width: charW });
+        }
+      }
+      return runs;
+    },
+
+    finalize() {
+      for (const bank of banks) {
+        if (bank.chars.length === 0) continue;
+        const widths = [556];
+        const diffs = [1, PDFName.of('g1')];
+        const charProcsObj = { g1: ctx.register(ctx.stream('556 0 d0\n')) };
+        const bfChars = ['<01> <0020>'];
+
+        bank.chars.forEach((ch, idx) => {
+          const code = idx + 2;
+          const w = estimateCharWidthUnits(ch);
+          widths.push(w);
+          const gName = `g${code}`;
+          diffs.push(PDFName.of(gName));
+          charProcsObj[gName] = ctx.register(ctx.stream(`${w} 0 d0\n`));
+          bfChars.push(`<${code.toString(16).padStart(2, '0')}> <${toUtf16BeHex(ch.codePointAt(0))}>`);
+        });
+
+        const bfBlocks = [];
+        for (let s = 0; s < bfChars.length; s += 100) {
+          const chunk = bfChars.slice(s, s + 100);
+          bfBlocks.push(`${chunk.length} beginbfchar`, ...chunk, 'endbfchar');
+        }
+
+        const cmap = [
+          '/CIDInit /ProcSet findresource begin',
+          '12 dict begin',
+          'begincmap',
+          '/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def',
+          '/CMapName /Adobe-Identity-UCS def',
+          '/CMapType 2 def',
+          '1 begincodespacerange',
+          '<01> <FF>',
+          'endcodespacerange',
+          ...bfBlocks,
+          'endcmap',
+          'CMapName currentdict /CMap defineresource pop',
+          'end',
+          'end'
+        ].join('\n');
+
+        const fontDict = ctx.obj({
+          Type: PDFName.of('Font'),
+          Subtype: PDFName.of('Type3'),
+          FontBBox: ctx.obj([0, -200, 1000, 900]),
+          FontMatrix: ctx.obj([0.001, 0, 0, 0.001, 0, 0]),
+          CharProcs: ctx.register(ctx.obj(charProcsObj)),
+          Encoding: ctx.obj({
+            Type: PDFName.of('Encoding'),
+            Differences: ctx.obj(diffs)
+          }),
+          FirstChar: 1,
+          LastChar: bank.chars.length + 1,
+          Widths: ctx.obj(widths),
+          FontDescriptor: ctx.register(ctx.obj({
+            Type: PDFName.of('FontDescriptor'),
+            FontName: PDFName.of(`OcrU${bank.index}`),
+            Flags: 4,
+            FontBBox: ctx.obj([0, -200, 1000, 900]),
+            Ascent: 900,
+            Descent: -200,
+            CapHeight: 700,
+            ItalicAngle: 0,
+            StemV: 80
+          })),
+          ToUnicode: ctx.register(ctx.flateStream(cmap))
+        });
+        ctx.assign(bank.fontRef, fontDict);
+      }
+    }
+  };
+}
+
+function extractTesseractRawWords(data) {
+  if (!data) return [];
+  if (Array.isArray(data.words) && data.words.length > 0) return data.words;
+  const collected = [];
+  for (const block of (data.blocks || [])) {
+    for (const para of (block.paragraphs || [])) {
+      for (const line of (para.lines || [])) {
+        for (const word of (line.words || [])) collected.push(word);
+      }
+    }
+  }
+  if (collected.length > 0) return collected;
+  for (const line of (data.lines || [])) {
+    for (const word of (line.words || [])) collected.push(word);
+  }
+  return collected;
+}
+
+/**
+ * Normalizes OCR word entries from either PDF coordinates ({x, y, width, height})
+ * or top-down bounding boxes ({bbox: {x0, y0, x1, y1}}) into PDF user space.
+ */
+function normalizeOcrWords(rawWords, {
+  pageWidth,
+  pageHeight,
+  scaleX = 1,
+  scaleY = 1,
+  originX = 0,
+  originY = 0,
+  helvetica,
+  winAnsiSet
+}) {
+  const measureWidth = (text, size) => {
+    const canEncode = [...text].every(ch => winAnsiSet.has(ch.codePointAt(0)));
+    if (canEncode && helvetica) {
+      try {
+        return helvetica.widthOfTextAtSize(text, size);
+      } catch (e) {}
+    }
+    return estimateFallbackWidth(text, size);
+  };
+
+  const out = [];
+  for (const w of (rawWords || [])) {
+    if (!w || typeof w.text !== 'string') continue;
+    const text = w.text.normalize('NFC').replace(/\s+/g, ' ').trim();
+    if (!text) continue;
+
+    let x;
+    let y;
+    let width;
+    let height;
+    let fontSize;
+
+    if (Number.isFinite(w.x) && Number.isFinite(w.y)) {
+      x = w.x;
+      y = w.y;
+      height = Number.isFinite(w.height) && w.height > 0
+        ? w.height
+        : (Number.isFinite(w.fontSize) && w.fontSize > 0 ? w.fontSize : 12);
+      fontSize = Number.isFinite(w.fontSize) && w.fontSize > 0 ? w.fontSize : height;
+      width = Number.isFinite(w.width) && w.width > 0 ? w.width : measureWidth(text, clamp(fontSize, 6, 72));
+    } else if (
+      w.bbox &&
+      Number.isFinite(w.bbox.x0) &&
+      Number.isFinite(w.bbox.y0) &&
+      Number.isFinite(w.bbox.x1) &&
+      Number.isFinite(w.bbox.y1)
+    ) {
+      const bx0 = Math.min(w.bbox.x0, w.bbox.x1);
+      const bx1 = Math.max(w.bbox.x0, w.bbox.x1);
+      const by0 = Math.min(w.bbox.y0, w.bbox.y1);
+      const by1 = Math.max(w.bbox.y0, w.bbox.y1);
+      x = originX + bx0 * scaleX;
+      width = Math.max(0, (bx1 - bx0) * scaleX);
+      height = Math.max(0, (by1 - by0) * scaleY);
+      y = originY + pageHeight - (by1 * scaleY);
+      fontSize = Number.isFinite(w.fontSize) && w.fontSize > 0
+        ? w.fontSize
+        : clamp((height || 12) * 0.9, 6, 72);
+      if (width <= 0) width = measureWidth(text, fontSize);
+    } else {
+      continue;
+    }
+
+    const safeFontSize = clamp(fontSize, 6, 72);
+    const safeHeight = Math.max(4, height || safeFontSize);
+    const safeX = clamp(x, originX, originX + Math.max(0, pageWidth - 2));
+    const safeY = clamp(y, originY, originY + Math.max(0, pageHeight - 2));
+
+    out.push({
+      text,
+      x: safeX,
+      y: safeY,
+      width: Math.max(1, width),
+      right: safeX + Math.max(1, width),
+      height: safeHeight,
+      bottom: safeY,
+      top: safeY + safeHeight,
+      centerY: safeY + safeHeight / 2,
+      fontSize: safeFontSize
+    });
+  }
+  return out;
+}
+
+/**
+ * Clusters words into visual lines (tolerating slight baseline/descender jitter),
+ * sorts each line left-to-right, and normalizes baseline y and font size per line.
+ */
+function clusterWordsIntoLines(words) {
+  if (!words || words.length === 0) return [];
+  const sorted = [...words].sort((a, b) => {
+    const dy = b.centerY - a.centerY;
+    return Math.abs(dy) > 0.5 ? dy : a.x - b.x;
+  });
+
+  const lines = [];
+  for (const w of sorted) {
+    let bestLine = null;
+    let bestDist = Infinity;
+
+    for (let idx = lines.length - 1; idx >= 0; idx--) {
+      const line = lines[idx];
+      if (line.centerY - w.centerY > Math.max(line.fontSize, w.fontSize) * 1.5) break;
+
+      const refH = Math.max(line.fontSize, w.fontSize, 8);
+      const overlapY = Math.min(line.maxTop, w.top) - Math.max(line.minBottom, w.bottom);
+      const minH = Math.min(line.height, w.height);
+      const centerDist = Math.abs(line.centerY - w.centerY);
+      const baselineDist = Math.abs(line.baselineY - w.y);
+
+      const sameBand = centerDist <= Math.max(3, refH * 0.45) ||
+        baselineDist <= Math.max(3, refH * 0.42) ||
+        (minH > 0 && overlapY >= minH * 0.45);
+      if (!sameBand) continue;
+
+      const horizConflict = line.words.some((ew) => {
+        const xOverlap = Math.min(ew.right, w.right) - Math.max(ew.x, w.x);
+        return xOverlap > Math.min(ew.width, w.width) * 0.35 && centerDist > refH * 0.22;
+      });
+      if (horizConflict) continue;
+
+      if (centerDist < bestDist) {
+        bestDist = centerDist;
+        bestLine = line;
+      }
+    }
+
+    if (bestLine) {
+      bestLine.words.push(w);
+      bestLine.minBottom = Math.min(bestLine.minBottom, w.bottom);
+      bestLine.maxTop = Math.max(bestLine.maxTop, w.top);
+      bestLine.baselineY = median(bestLine.words.map(item => item.y));
+      bestLine.centerY = median(bestLine.words.map(item => item.centerY));
+      bestLine.fontSize = clamp(median(bestLine.words.map(item => item.fontSize)), 6, 72);
+      bestLine.height = median(bestLine.words.map(item => item.height));
+    } else {
+      lines.push({
+        words: [w],
+        minBottom: w.bottom,
+        maxTop: w.top,
+        baselineY: w.y,
+        centerY: w.centerY,
+        fontSize: w.fontSize,
+        height: w.height
+      });
+    }
+  }
+
+  for (const line of lines) {
+    line.words.sort((a, b) => a.x - b.x || b.y - a.y);
+    line.baselineY = median(line.words.map(w => w.y));
+    line.fontSize = clamp(median(line.words.map(w => w.fontSize)), 6, 72);
+    line.minX = line.words[0].x;
+    line.maxX = Math.max(...line.words.map(w => w.right));
+  }
+
+  lines.sort((a, b) => {
+    const dy = b.baselineY - a.baselineY;
+    return Math.abs(dy) > 0.5 ? dy : a.minX - b.minX;
+  });
+
+  return lines;
+}
+
+function findQualifyingColumnSplit(words) {
+  if (!words || words.length < 4) return null;
+  const medianSize = clamp(median(words.map(w => w.fontSize)), 6, 72);
+  const minGutter = Math.max(medianSize * 2.0, 20);
+
+  const intervals = words
+    .map(w => ({ left: w.x, right: w.right }))
+    .sort((a, b) => a.left - b.left);
+
+  const merged = [];
+  for (const iv of intervals) {
+    const last = merged[merged.length - 1];
+    if (last && iv.left <= last.right) {
+      last.right = Math.max(last.right, iv.right);
+    } else {
+      merged.push({ ...iv });
+    }
+  }
+
+  let best = null;
+  for (let i = 0; i < merged.length - 1; i++) {
+    const gapStart = merged[i].right;
+    const gapEnd = merged[i + 1].left;
+    const gapWidth = gapEnd - gapStart;
+    if (gapWidth < minGutter) continue;
+
+    const midX = (gapStart + gapEnd) / 2;
+    const leftWords = words.filter(w => w.right <= midX);
+    const rightWords = words.filter(w => w.x >= midX);
+    if (leftWords.length < 2 || rightWords.length < 2) continue;
+
+    const leftLines = clusterWordsIntoLines(leftWords);
+    const rightLines = clusterWordsIntoLines(rightWords);
+    if (leftLines.length < 2 || rightLines.length < 2) continue;
+
+    const leftAvg = leftWords.length / leftLines.length;
+    const rightAvg = rightWords.length / rightLines.length;
+    if (leftAvg < 1.5 || rightAvg < 1.5) continue;
+
+    if (!best || gapWidth > best.gapWidth) {
+      best = { gapWidth, leftWords, rightWords };
+    }
+  }
+
+  return best;
+}
+
+function groupWordsIntoVerticalBands(words) {
+  if (!words || words.length === 0) return [];
+  const sorted = [...words].sort((a, b) => b.top - a.top || a.x - b.x);
+  const bands = [];
+  for (const w of sorted) {
+    const last = bands[bands.length - 1];
+    if (last && w.top > last.minBottom) {
+      last.words.push(w);
+      last.minBottom = Math.min(last.minBottom, w.bottom);
+      last.maxTop = Math.max(last.maxTop, w.top);
+    } else {
+      bands.push({ words: [w], minBottom: w.bottom, maxTop: w.top });
+    }
+  }
+  return bands;
+}
+
+/**
+ * Orders words in multi-column-aware reading order (top-to-bottom bands,
+ * splitting multi-column prose sections left-column-then-right-column).
+ */
+function orderLinesInReadingOrder(words, depth = 0) {
+  if (!words || words.length === 0) return [];
+  if (depth < 8) {
+    const directSplit = findQualifyingColumnSplit(words);
+    if (directSplit) {
+      return [
+        ...orderLinesInReadingOrder(directSplit.leftWords, depth + 1),
+        ...orderLinesInReadingOrder(directSplit.rightWords, depth + 1)
+      ];
+    }
+
+    const bands = groupWordsIntoVerticalBands(words);
+    if (bands.length >= 1) {
+      let bestSpan = null;
+      for (let i = 0; i < bands.length; i++) {
+        for (let j = bands.length - 1; j >= i; j--) {
+          if (i === 0 && j === bands.length - 1) continue;
+          if (bestSpan && (j - i) < (bestSpan.j - bestSpan.i)) break;
+          const sliceWords = [];
+          for (let k = i; k <= j; k++) sliceWords.push(...bands[k].words);
+          const split = findQualifyingColumnSplit(sliceWords);
+          if (split) {
+            bestSpan = { i, j, split };
+            break;
+          }
+        }
+      }
+
+      if (bestSpan) {
+        const result = [];
+        if (bestSpan.i > 0) {
+          const above = [];
+          for (let k = 0; k < bestSpan.i; k++) above.push(...bands[k].words);
+          result.push(...orderLinesInReadingOrder(above, depth + 1));
+        }
+        result.push(...orderLinesInReadingOrder(bestSpan.split.leftWords, depth + 1));
+        result.push(...orderLinesInReadingOrder(bestSpan.split.rightWords, depth + 1));
+        if (bestSpan.j < bands.length - 1) {
+          const below = [];
+          for (let k = bestSpan.j + 1; k < bands.length; k++) below.push(...bands[k].words);
+          result.push(...orderLinesInReadingOrder(below, depth + 1));
+        }
+        return result;
+      }
+    }
+  }
+
+  return clusterWordsIntoLines(words);
+}
+
+function segmentLineIntoRuns(line) {
+  const maxWordGap = Math.max(line.fontSize * 2.5, 24);
+  const segments = [];
+  let current = null;
+
+  for (const w of line.words) {
+    if (!current) {
+      current = [w];
+    } else {
+      const prev = current[current.length - 1];
+      if (w.x - prev.right <= maxWordGap) {
+        current.push(w);
+      } else {
+        segments.push(current);
+        current = [w];
+      }
+    }
+  }
+  if (current) segments.push(current);
+
+  return segments.map((segWords) => {
+    const startX = segWords[0].x;
+    const endX = Math.max(...segWords.map(w => w.right));
+    const rtl = isPredominantlyRtl(segWords);
+    const logicalText = rtl
+      ? [...segWords].reverse().map(w => w.text).join(' ')
+      : segWords.map(w => w.text).join(' ');
+    const pdfText = rtl
+      ? segWords.map(w => toVisualRtlText(w.text)).join(' ')
+      : logicalText;
+    return {
+      x: startX,
+      y: line.baselineY,
+      width: Math.max(1, endX - startX),
+      fontSize: line.fontSize,
+      logicalText,
+      pdfText
+    };
+  });
 }
 
 export class ExtractionOcrOperations {
@@ -250,6 +830,7 @@ export class ExtractionOcrOperations {
     const doc = await PDFDocument.load(rawBytes, { ignoreEncryption: true });
     const numPages = doc.getPageCount();
     const helvetica = await doc.embedFont(StandardFonts.Helvetica);
+    const winAnsiSet = new Set(helvetica.getCharacterSet());
 
     // If running in browser and pdfDoc was not supplied, load it via PDF.js for rasterization
     if (!pdfDoc && typeof window !== 'undefined') {
@@ -273,12 +854,15 @@ export class ExtractionOcrOperations {
     const pagesOcr = [];
     const fullTextBlocks = [];
     const lang = options.language || options.lang || 'eng';
+    const hasZeroIndexedMock = Array.isArray(options.mockOcrResults) &&
+      options.mockOcrResults.some(r => r && r.pageIndex === 0);
 
     for (let i = 0; i < targetPages.length; i++) {
       const pageIndex = targetPages[i];
       const pageNum = pageIndex + 1;
       const page = doc.getPage(pageIndex);
       const { width: pWidth, height: pHeight } = page.getSize();
+      const cropBox = page.getCropBox?.() || { x: 0, y: 0, width: pWidth, height: pHeight };
 
       if (options.onProgress) {
         options.onProgress({
@@ -289,16 +873,35 @@ export class ExtractionOcrOperations {
         });
       }
 
-      let words = [];
-      let pageText = '';
+      let rawWords = [];
+      let explicitText = '';
+      let wordsExplicitlyEmpty = false;
       let confidence = 0;
+      let scaleX = 1;
+      let scaleY = 1;
+      let originX = 0;
+      let originY = 0;
+      let boxWidth = pWidth;
+      let boxHeight = pHeight;
 
       if (options.mockOcrResults) {
-        const found = options.mockOcrResults.find(r => r.pageIndex === pageIndex || r.pageIndex === pageNum);
+        const found = options.mockOcrResults.find(r =>
+          r && (
+            r.pageIndex === pageIndex ||
+            r.page === pageNum ||
+            r.pageNum === pageNum ||
+            (!hasZeroIndexedMock && r.pageIndex === pageNum)
+          )
+        );
         if (found) {
-          words = found.words || [];
-          pageText = found.text || words.map(w => w.text).join(' ');
+          wordsExplicitlyEmpty = Array.isArray(found.words) && found.words.length === 0;
+          rawWords = found.words || [];
+          explicitText = found.text || '';
           confidence = found.confidence || 95;
+          if (Number.isFinite(found.imageWidth) && found.imageWidth > 0) scaleX = pWidth / found.imageWidth;
+          else if (Number.isFinite(found.canvasWidth) && found.canvasWidth > 0) scaleX = pWidth / found.canvasWidth;
+          if (Number.isFinite(found.imageHeight) && found.imageHeight > 0) scaleY = pHeight / found.imageHeight;
+          else if (Number.isFinite(found.canvasHeight) && found.canvasHeight > 0) scaleY = pHeight / found.canvasHeight;
         }
       } else if (tesseract && pdfDoc && typeof document !== 'undefined') {
         try {
@@ -325,19 +928,15 @@ export class ExtractionOcrOperations {
           });
 
           if (tResult && tResult.data) {
-            pageText = tResult.data.text || '';
+            explicitText = tResult.data.text || '';
             confidence = tResult.data.confidence || 0;
-            const scaleX = pWidth / canvas.width;
-            const scaleY = pHeight / canvas.height;
-            words = (tResult.data.words || []).map(w => ({
-              text: w.text,
-              x: w.bbox.x0 * scaleX,
-              y: pHeight - (w.bbox.y1 * scaleY),
-              width: (w.bbox.x1 - w.bbox.x0) * scaleX,
-              height: (w.bbox.y1 - w.bbox.y0) * scaleY,
-              fontSize: Math.max(7, Math.min(36, (w.bbox.y1 - w.bbox.y0) * scaleY * 0.9)),
-              confidence: w.confidence
-            }));
+            boxWidth = cropBox.width || pWidth;
+            boxHeight = cropBox.height || pHeight;
+            originX = cropBox.x || 0;
+            originY = cropBox.y || 0;
+            scaleX = boxWidth / canvas.width;
+            scaleY = boxHeight / canvas.height;
+            rawWords = extractTesseractRawWords(tResult.data);
           }
         } catch (tErr) {
           console.warn(`Browser Tesseract recognition failed on page ${pageNum}:`, tErr);
@@ -345,10 +944,10 @@ export class ExtractionOcrOperations {
       }
 
       // Headless / fallback synthesis if no words recognized
-      if (words.length === 0 && !pageText) {
-        pageText = `Page ${pageNum} Scanned Content`;
-        words = [{
-          text: pageText,
+      if (rawWords.length === 0 && !explicitText) {
+        explicitText = `Page ${pageNum} Scanned Content`;
+        rawWords = [{
+          text: explicitText,
           x: 50,
           y: pHeight - 70,
           width: 200,
@@ -356,30 +955,105 @@ export class ExtractionOcrOperations {
           fontSize: 12,
           confidence: 90
         }];
+      } else if (rawWords.length === 0 && explicitText && !wordsExplicitlyEmpty) {
+        const textLines = explicitText.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+        rawWords = textLines.map((lineText, idx) => ({
+          text: lineText,
+          x: 50,
+          y: Math.max(20, pHeight - 60 - idx * 18),
+          width: Math.max(40, Math.min(pWidth - 100, lineText.length * 6.5)),
+          height: 12,
+          fontSize: 12,
+          confidence: confidence || 90
+        }));
       }
 
-      // Inject invisible vector text layer (ISO 32000-1 3 Tr Text Rendering Mode equivalent)
-      for (const word of words) {
-        if (!word.text || !word.text.trim()) continue;
-        const fontSize = word.fontSize || word.height || 11;
-        const safeX = Math.max(0, Math.min(pWidth - 10, word.x));
-        const safeY = Math.max(0, Math.min(pHeight - 10, word.y));
-        try {
-          page.drawText(word.text, {
-            x: safeX,
-            y: safeY,
-            size: Math.max(6, Math.min(36, fontSize)),
-            font: helvetica,
-            color: rgb(0, 0, 0),
-            opacity: 0.001
-          });
-        } catch (drawErr) {}
+      const normalizedWords = normalizeOcrWords(rawWords, {
+        pageWidth: boxWidth,
+        pageHeight: boxHeight,
+        scaleX,
+        scaleY,
+        originX,
+        originY,
+        helvetica,
+        winAnsiSet
+      });
+
+      const orderedLines = orderLinesInReadingOrder(normalizedWords);
+      const segments = [];
+      const lineStrings = [];
+
+      for (const line of orderedLines) {
+        const lineSegs = segmentLineIntoRuns(line);
+        if (lineSegs.length === 0) continue;
+        segments.push(...lineSegs);
+        lineStrings.push(lineSegs.map(s => s.logicalText).join('   '));
+      }
+
+      const pageText = explicitText || lineStrings.join('\n');
+
+      // Inject invisible vector text layer using ISO 32000-1 3 Tr (TextRenderingMode.Invisible)
+      if (segments.length > 0) {
+        const isWinAnsiSeg = (str) => {
+          for (const ch of str) {
+            if (!winAnsiSet.has(ch.codePointAt(0))) return false;
+          }
+          return true;
+        };
+
+        const needsHelvetica = segments.some(s => isWinAnsiSeg(s.pdfText));
+        const needsType3 = segments.some(s => !isWinAnsiSeg(s.pdfText));
+        const helveticaKey = needsHelvetica ? page.node.newFontDictionary('OcrF', helvetica.ref) : null;
+        const type3Writer = needsType3 ? createType3UnicodeWriter(doc, page) : null;
+
+        const ops = [
+          pushGraphicsState(),
+          beginText(),
+          setTextRenderingMode(TextRenderingMode.Invisible)
+        ];
+
+        for (const seg of segments) {
+          if (!seg.pdfText) continue;
+          const fSize = Number(seg.fontSize.toFixed(2));
+          const sx = Number(seg.x.toFixed(2));
+          const sy = Number(seg.y.toFixed(2));
+
+          if (isWinAnsiSeg(seg.pdfText)) {
+            const encoded = helvetica.encodeText(seg.pdfText);
+            const rawW = helvetica.widthOfTextAtSize(seg.pdfText, seg.fontSize);
+            const tz = rawW > 0 ? clamp((seg.width / rawW) * 100, 30, 350) : 100;
+            ops.push(
+              setFontAndSize(helveticaKey, fSize),
+              PDFOperator.of('Tz', [PDFNumber.of(Number(tz.toFixed(2)))]),
+              setTextMatrix(1, 0, 0, 1, sx, sy),
+              showText(encoded)
+            );
+          } else {
+            const runs = type3Writer.encodeRuns(seg.pdfText, seg.fontSize);
+            const rawW = runs.reduce((sum, r) => sum + r.width, 0);
+            const tz = rawW > 0 ? clamp((seg.width / rawW) * 100, 30, 350) : 100;
+            ops.push(
+              PDFOperator.of('Tz', [PDFNumber.of(Number(tz.toFixed(2)))]),
+              setTextMatrix(1, 0, 0, 1, sx, sy)
+            );
+            for (const run of runs) {
+              ops.push(
+                setFontAndSize(run.fontKey, fSize),
+                showText(PDFHexString.of(run.hex))
+              );
+            }
+          }
+        }
+
+        ops.push(endText(), popGraphicsState());
+        page.pushOperators(...ops);
+        type3Writer?.finalize();
       }
 
       pagesOcr.push({
         pageNum,
         text: pageText,
-        wordCount: words.length,
+        wordCount: normalizedWords.length,
         confidence: Math.round(confidence)
       });
       fullTextBlocks.push(`--- Page ${pageNum} ---\n${pageText}`);

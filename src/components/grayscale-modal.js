@@ -1,6 +1,6 @@
 /**
  * Grayscale PDF Modal Component
- * Converts PDF color content to monochrome grayscale per Sejda specifications.
+ * Converts PDF color content (vectors, text, and embedded images) to genuine 1-channel DeviceGray.
  */
 
 import { store } from '../core/state-store.js';
@@ -56,12 +56,33 @@ export class GrayscaleModal {
             </div>
           </div>
 
+          <!-- Options -->
+          <div style="display:flex; flex-direction:column; gap:10px; margin-bottom:14px;">
+            <div>
+              <label for="grayscale-modal-mode" style="display:block; font-size:12px; font-weight:600; margin-bottom:4px;">Grayscale Profile</label>
+              <select id="grayscale-modal-mode" class="form-control" style="width:100%; padding:7px 10px; border-radius:6px; border:1px solid var(--border-subtle, #cbd5e1); font-size:13px;">
+                <option value="standard">Standard DeviceGray (Balanced ITU-R BT.601)</option>
+                <option value="high-contrast">High Contrast (Sharper Charts & Diagrams)</option>
+                <option value="deep-monochrome">Deep Monochrome (High-Contrast B&W)</option>
+                <option value="toner-saver">Eco Toner Saver (Lightened Midtones)</option>
+              </select>
+            </div>
+            <div>
+              <label for="grayscale-modal-pages" style="display:block; font-size:12px; font-weight:600; margin-bottom:4px;">Pages to Convert</label>
+              <input id="grayscale-modal-pages" type="text" value="all" placeholder="all, or e.g. 1-3, 5" style="width:100%; box-sizing:border-box; padding:7px 10px; border-radius:6px; border:1px solid var(--border-subtle, #cbd5e1); font-size:13px;" />
+            </div>
+            <label style="display:flex; align-items:center; gap:8px; font-size:12px; font-weight:500; cursor:pointer;">
+              <input id="grayscale-modal-preserve-black" type="checkbox" checked />
+              <span>Preserve crisp pure black text (#000000)</span>
+            </label>
+          </div>
+
           <!-- Technical description details -->
           <div style="background:var(--bg-secondary, #f8fafc); border:1px solid var(--border-subtle, #e2e8f0); border-radius:8px; padding:12px 14px; margin-bottom:16px; font-size:12px; color:var(--text-muted);">
             <div style="font-weight:600; color:var(--text-main, #0f172a); margin-bottom:4px;">How Grayscale Conversion Works:</div>
             <ul style="margin:0; padding-left:18px; line-height:1.6;">
-              <li>Converts all vector RGB & CMYK fills, strokes, and shapes into standard luminance DeviceGray ($0.299R + 0.587G + 0.114B$).</li>
-              <li>Text sharpness and vector resolution remain 100% crisp.</li>
+              <li>Converts embedded RGB/CMYK images, vector fills, strokes, and nested forms into genuine 1-channel DeviceGray (<code>0.299R + 0.587G + 0.114B</code>).</li>
+              <li>Preserves transparency masks while keeping text sharpness 100% crisp.</li>
               <li>Processed 100% locally in your browser with zero document uploading.</li>
             </ul>
           </div>
@@ -102,21 +123,30 @@ export class GrayscaleModal {
         return;
       }
 
+      const mode = this.modal.querySelector('#grayscale-modal-mode')?.value || 'standard';
+      const pageRange = (this.modal.querySelector('#grayscale-modal-pages')?.value || 'all').trim() || 'all';
+      const preserveBlackText = this.modal.querySelector('#grayscale-modal-preserve-black')?.checked !== false;
+
       try {
         runBtn.disabled = true;
         runBtn.innerText = 'Converting...';
-        Toast.info('Desaturating color streams to DeviceGray...');
+        Toast.info('Desaturating color streams and images to DeviceGray...');
 
-        const grayBytes = await pdfEngine.convertToGrayscale(state.pdfBytes);
+        const grayBytes = await pdfEngine.convertToGrayscale(state.pdfBytes, {
+          mode,
+          preserveBlackText,
+          pageRange
+        });
         this.lastResult = grayBytes;
 
         resBox.style.display = 'block';
         dlBtn.style.display = 'inline-block';
+        runBtn.disabled = false;
         runBtn.innerText = 'Apply to Workspace';
 
         runBtn.onclick = async () => {
           const info = await pdfEngine.loadPdf(grayBytes);
-          store.setDocument(grayBytes, state.documentName || 'Grayscale.pdf', info.numPages);
+          store.setDocument(grayBytes, state.documentName || state.filename || 'Grayscale.pdf', info.numPages);
           this.hide();
           Toast.success('Grayscale PDF loaded into workspace!');
         };
@@ -134,7 +164,7 @@ export class GrayscaleModal {
       if (this.lastResult) {
         const state = store.getState();
         const blob = new Blob([this.lastResult], { type: 'application/pdf' });
-        const name = (state.documentName || 'Document').replace(/\.pdf$/i, '') + '_grayscale.pdf';
+        const name = (state.documentName || state.filename || 'Document').replace(/\.pdf$/i, '') + '_grayscale.pdf';
         downloadBlob(blob, name);
         Toast.success('Grayscale PDF downloaded!');
       }
@@ -143,8 +173,11 @@ export class GrayscaleModal {
 
   show() {
     if (!this.modal) return;
+    this.lastResult = null;
     this.modal.querySelector('#grayscale-result-box').style.display = 'none';
     this.modal.querySelector('#btn-grayscale-download').style.display = 'none';
+    const pagesInput = this.modal.querySelector('#grayscale-modal-pages');
+    if (pagesInput) pagesInput.value = 'all';
     const runBtn = this.modal.querySelector('#btn-grayscale-run');
     runBtn.disabled = false;
     runBtn.innerText = 'Convert to Grayscale';

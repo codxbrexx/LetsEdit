@@ -1,6 +1,6 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { PDFDocument, StandardFonts } from 'pdf-lib';
+import { PDFDocument, PDFName, PDFString, StandardFonts } from 'pdf-lib';
 import { CompressOps, normalizeCompressOptions, readJpegInfo } from '../src/core/engine/operations/compress-ops.js';
 import { pdfEngine } from '../src/core/pdf-engine.js';
 import { encryptPdfBytes } from '../src/core/pdf-security.js';
@@ -41,16 +41,18 @@ describe('Compress PDF', () => {
   });
 
   test('images are recompressed through the injected codec and the result is smaller', async () => {
-    const src = await pdfWithImage(fakeJpeg(1200, 800, 400_000), 1200, 800);
+    const src = await pdfWithImage(fakeJpeg(3000, 2000, 400_000), 3000, 2000);
     let seen = null;
     const res = await CompressOps.compressPdf(src, {
       level: 'extreme',
       imageCodec: async (input, info) => {
         seen = info;
-        return { bytes: fakeJpeg(900, 600, 20_000), width: 900, height: 600, channels: 3 };
+        return { bytes: fakeJpeg(2520, 1680, 20_000), width: 2520, height: 1680, channels: 3 };
       }
     });
-    assert.equal(seen.maxEdge, 1100);
+    assert.equal(seen.maxEdge, 2520);
+    assert.equal(res.strength, 70);
+    assert.ok(seen.quality >= 0.73);
     assert.equal(res.report.imagesRecompressed, 1);
     assert.ok(res.compressedSize < res.originalSize / 3, `expected big saving, got ${res.compressedSize}/${res.originalSize}`);
     assert.ok(res.savingsPercent > 60);
@@ -68,10 +70,50 @@ describe('Compress PDF', () => {
   });
 
   test('a throwing codec does not fail the job', async () => {
-    const src = await pdfWithImage(fakeJpeg(800, 600, 50_000), 800, 600);
-    const res = await CompressOps.compressPdf(src, { imageCodec: async () => { throw new Error('boom'); } });
+    const src = await pdfWithImage(fakeJpeg(800, 600, 150_000), 800, 600);
+    let attempted = false;
+    const res = await CompressOps.compressPdf(src, { imageCodec: async () => {
+      attempted = true;
+      throw new Error('boom');
+    } });
+    assert.equal(attempted, true);
     assert.ok(res.bytes.length > 0);
     assert.equal((await PDFDocument.load(res.bytes)).getPageCount(), 1);
+  });
+
+  test('lossless mode and small size per page both retain the exact embedded JPEG', async () => {
+    const jpeg = fakeJpeg(1200, 800, 180_000);
+    const src = await pdfWithImage(jpeg, 1200, 800);
+    const multi = await PDFDocument.load(src);
+    multi.addPage();
+    const cases = [[src, 0], [await multi.save(), 100]];
+    for (const [bytes, strength] of cases) {
+      const res = await CompressOps.compressPdf(bytes, {
+        strength,
+        imageCodec: () => assert.fail('lossless mode must skip the image codec')
+      });
+      assert.equal(res.strength, 0);
+      const out = await PDFDocument.load(res.bytes);
+      const [, image] = out.context.enumerateIndirectObjects().find(([, obj]) =>
+        obj.dict?.get(PDFName.of('Subtype')) === PDFName.of('Image')
+      );
+      assert.deepEqual(image.getContents(), jpeg);
+    }
+  });
+
+  test('a signature byte range keeps the original bytes', async () => {
+    const doc = await PDFDocument.create();
+    doc.addPage();
+    const signature = doc.context.register(doc.context.obj({
+      Type: 'Sig',
+      ByteRange: [0, 100, 200, 100],
+      Contents: PDFString.of('signature fixture')
+    }));
+    doc.catalog.set(PDFName.of('Perms'), doc.context.obj({ DocMDP: signature }));
+    const original = await doc.save({ useObjectStreams: false });
+    const result = await CompressOps.compressPdf(original, { strength: 100, removeMetadata: true });
+    assert.equal(result.hasSignature, true);
+    assert.deepEqual(result.bytes, original);
   });
 
   test('removeMetadata strips the Info dictionary', async () => {

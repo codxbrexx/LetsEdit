@@ -10,6 +10,7 @@ import * as pdfjsLib from 'pdfjs-dist';
 import { releasePdfDoc } from '../../utils/pdfjs-helpers.js';
 import { Toast } from '../toast.js';
 import { PageOperations } from '../../core/engine/page-ops.js';
+import { SplitOps } from '../../core/engine/operations/split-ops.js';
 import { pdfEngine } from '../../core/pdf-engine.js';
 import { signRequestModal } from './sign-request-modal.js';
 import { bindFormFillerEvents } from './workspace-form-options.js';
@@ -255,15 +256,87 @@ export function bindWorkspaceOptionsEvents(manager) {
     const label = manager.container.querySelector('#split-half-percent-label');
     const line = manager.container.querySelector('#split-half-preview-line');
     const axis = manager.splitHalfDirection === 'vertical' ? 'left' : 'top';
+    const autoExcludeStatus = manager.container.querySelector('#split-half-auto-exclude-status');
+    const modeBadge = manager.container.querySelector('#split-half-mode-badge');
+    const execBtn = manager.container.querySelector('#btn-workspace-execute');
+
+    const updateSplitHalfIndicators = async () => {
+      if (modeBadge) {
+        const dirLabel = manager.splitHalfDirection === 'vertical' ? 'Vertical cut (left and right)' : 'Horizontal cut (top and bottom)';
+        const extras = [];
+        if (manager.splitHalfBooklet) extras.push('Booklet order');
+        if (manager.splitHalfAutoExclude) extras.push('Auto-exclude');
+        modeBadge.textContent = extras.length ? `${dirLabel} · ${extras.join(' · ')}` : dirLabel;
+      }
+      if (execBtn && manager.activeTool?.id === 'split-half') {
+        execBtn.textContent = manager.getExecuteButtonLabel();
+      }
+      const primary = manager.uploadedFiles?.[0];
+      if (!primary?.bytes) return;
+      if (!manager.splitHalfAutoExclude) {
+        manager.splitHalfAutoExcludedPages = [];
+        if (autoExcludeStatus) {
+          autoExcludeStatus.style.display = 'none';
+          autoExcludeStatus.textContent = '';
+        }
+        return;
+      }
+      try {
+        const report = await SplitOps.analyzeSplitInHalf(primary.bytes, manager.splitHalfDirection, {
+          fraction: manager.splitHalfPercent / 100,
+          excludePages: manager.splitHalfExclude,
+          rightToLeft: manager.splitHalfRightToLeft,
+          autoExclude: manager.splitHalfAutoExclude,
+          booklet: manager.splitHalfBooklet
+        });
+        manager.splitHalfAutoExcludedPages = report.autoExcludedPages;
+        if (autoExcludeStatus) {
+          autoExcludeStatus.style.display = 'block';
+          autoExcludeStatus.textContent = report.autoExcludedPages.length
+            ? `Detected single/cover pages: ${report.autoExcludedPages.join(', ')}`
+            : 'No narrower single/cover pages detected';
+        }
+      } catch {
+        // Ignore transient invalid manual range expressions while typing.
+      }
+    };
+
     splitPosition.oninput = () => {
       manager.splitHalfPercent = splitPosition.valueAsNumber;
       label.value = `${manager.splitHalfPercent}%`;
-      line.style[axis] = label.value;
+      if (line) line.style[axis] = label.value;
     };
     const exclude = manager.container.querySelector('#split-half-exclude');
-    exclude.oninput = () => { manager.splitHalfExclude = exclude.value; };
+    if (exclude) {
+      exclude.oninput = () => {
+        manager.splitHalfExclude = exclude.value;
+        return updateSplitHalfIndicators();
+      };
+    }
+    const autoExclude = manager.container.querySelector('#split-half-auto-exclude');
+    if (autoExclude) {
+      autoExclude.onchange = () => {
+        manager.splitHalfAutoExclude = autoExclude.checked;
+        return updateSplitHalfIndicators();
+      };
+    }
+    const booklet = manager.container.querySelector('#split-half-booklet');
+    if (booklet) {
+      booklet.onchange = () => {
+        manager.splitHalfBooklet = booklet.checked;
+        return updateSplitHalfIndicators();
+      };
+    }
     const rtl = manager.container.querySelector('#split-half-rtl');
-    if (rtl) rtl.onchange = () => { manager.splitHalfRightToLeft = rtl.checked; };
+    if (rtl) {
+      rtl.onchange = () => {
+        manager.splitHalfRightToLeft = rtl.checked;
+        return updateSplitHalfIndicators();
+      };
+    }
+    if (manager.splitHalfAutoExclude) {
+      updateSplitHalfIndicators();
+    }
   }
 
   manager.container.querySelectorAll('[data-mix-reverse]').forEach(input => {

@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { PDFDocument } from 'pdf-lib';
+import { PDFDocument, PDFName } from 'pdf-lib';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -57,12 +57,39 @@ test.describe('Workflow tools (real output checks)', () => {
   test.beforeAll(async () => { plain = await plainPdf(3); });
 
   test('Compress PDF really shrinks an image-heavy PDF and keeps every page', async ({ page }) => {
-    const out = await runTool(page, '/compress_pdf', PHOTO_PDF);
+    const out = await runTool(page, '/compress_pdf', PHOTO_PDF, async (p) => {
+      const slider = p.getByRole('slider', { name: 'Compression strength' });
+      await expect(slider).toHaveAttribute('max', '50');
+      await expect(slider).toHaveValue('50');
+    });
     const before = fs.statSync(PHOTO_PDF).size;
     const after = fs.statSync(out).size;
     expect(after).toBeGreaterThan(1000); // regression: used to download a 9-byte file
     expect(after).toBeLessThan(before * 0.8);
     expect((await PDFDocument.load(fs.readFileSync(out))).getPageCount()).toBe(2);
+  });
+
+  test('Compress PDF at zero keeps the original JPEG and limits small PDFs to lossless', async ({ page }) => {
+    const out = await runTool(page, '/compress_pdf', PHOTO_PDF, async (p) => {
+      const slider = p.getByRole('slider', { name: 'Compression strength' });
+      await slider.focus();
+      await slider.press('Home');
+      await expect(slider).toHaveValue('0');
+      await expect(p.locator('output[for="workflow-compression-strength"]')).toHaveText('Lossless');
+    });
+    const imageBytes = async (file) => {
+      const doc = await PDFDocument.load(fs.readFileSync(file));
+      return doc.context.enumerateIndirectObjects().find(([, obj]) =>
+        obj.dict?.get(PDFName.of('Subtype')) === PDFName.of('Image')
+      )[1].getContents();
+    };
+    expect(Buffer.from(await imageBytes(out)).equals(Buffer.from(await imageBytes(PHOTO_PDF)))).toBe(true);
+
+    await page.goto('/compress_pdf', { waitUntil: 'domcontentloaded' });
+    await page.setInputFiles('#workflow-file-input', plain);
+    const slider = page.getByRole('slider', { name: 'Compression strength' });
+    await expect(slider).toBeDisabled();
+    await expect(slider).toHaveValue('0');
   });
 
   test('Protect PDF produces a genuinely encrypted AES-256 file; Unlock restores it', async ({ page }) => {
@@ -151,9 +178,17 @@ test.describe('Workflow tools (real output checks)', () => {
     expect((await PDFDocument.load(fs.readFileSync(out))).getPageCount()).toBe(5);
   });
 
-  test('Batch: compressing two files returns a ZIP', async ({ page }) => {
-    const out = await runTool(page, '/compress_pdf', [PHOTO_PDF, plain]);
-    expect(fs.readFileSync(out).subarray(0, 2).toString()).toBe('PK');
+  test('Batch: compressing two files with the same name keeps both in the ZIP', async ({ page }) => {
+    const second = { name: path.basename(PHOTO_PDF), mimeType: 'application/pdf', buffer: fs.readFileSync(plain) };
+    const first = { ...second, buffer: fs.readFileSync(PHOTO_PDF) };
+    const out = await runTool(page, '/compress_pdf', [first, second]);
+    const zip = await JSZip.loadAsync(fs.readFileSync(out));
+    const photo = await zip.file('Compressed_photo-report.pdf').async('uint8array');
+    const text = await zip.file('Compressed_photo-report_2.pdf').async('uint8array');
+    expect(photo.length).toBeLessThan(fs.statSync(PHOTO_PDF).size);
+    expect(text.length).toBeLessThanOrEqual(fs.statSync(plain).size);
+    expect((await PDFDocument.load(photo)).getPageCount()).toBe(2);
+    expect((await PDFDocument.load(text)).getPageCount()).toBe(3);
   });
 
   test('PDF to JPG honours a page range (regression: detached ArrayBuffer crash)', async ({ page }) => {

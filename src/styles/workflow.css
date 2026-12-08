@@ -393,44 +393,34 @@
   margin-bottom: 8px;
 }
 
-.compression-cards {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
+#compress-modal button[hidden] {
+  display: none;
 }
 
-.comp-option-card {
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  padding: 12px;
-  border-radius: var(--radius-md);
-  border: 1.5px solid var(--border-subtle);
-  background: var(--bg-card);
-  cursor: pointer;
-  transition: all 0.15s ease;
-}
-
-.comp-option-card:hover {
-  border-color: var(--primary);
-}
-
-.comp-option-card.selected {
-  border-color: var(--primary);
-  background: rgba(48, 5, 13, 0.05);
-}
-
-.comp-option-card strong {
+.compression-slider input[type="range"] {
   display: block;
-  font-size: 13px;
-  color: var(--text-main);
+  width: 100%;
+  accent-color: var(--primary);
 }
 
-.comp-option-card span {
+.compression-slider output {
   display: block;
-  font-size: 11px;
+  margin-top: 8px;
+  font-weight: 600;
+}
+
+.compression-slider-labels {
+  display: flex;
+  justify-content: space-between;
+  margin-top: 4px;
   color: var(--text-muted);
-  margin-top: 2px;
+  font-size: 12px;
+}
+
+.compression-slider p {
+  margin: 4px 0 0;
+  color: var(--text-muted);
+  font-size: 12px;
 }
 
 .workflow-execute-btn {

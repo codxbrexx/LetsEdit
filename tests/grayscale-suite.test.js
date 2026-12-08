@@ -97,4 +97,47 @@ test('Grayscale Suite - handleGrayscaleRequest handles GET /api/grayscale/sample
   assert.equal(convertJson.success, true);
   assert.ok(convertJson.report.estimatedTonerSavingsPercent >= 30);
   assert.ok(convertJson.pdfBase64.length > 100);
+
+  // 3. POST /api/grayscale/preview (valid pageNum and invalid pageNum -> 400)
+  status = null;
+  bodyData = '';
+  const previewReq = {
+    url: '/api/grayscale/preview',
+    method: 'POST',
+    on: (evt, cb) => {
+      if (evt === 'data') cb(Buffer.from(JSON.stringify({ pdfBase64: sampleJson.pdfBase64, pageNum: 2, mode: 'high-contrast' })));
+      if (evt === 'end') cb();
+    }
+  };
+  await handleGrayscaleRequest(previewReq, mockRes, '/api/grayscale/preview', 'POST');
+  assert.equal(status, 200);
+  const previewJson = JSON.parse(bodyData);
+  assert.equal(previewJson.page, 2);
+  assert.equal(previewJson.report.pagesConverted, 1);
+
+  status = null;
+  bodyData = '';
+  const badPreviewReq = {
+    url: '/api/grayscale/preview',
+    method: 'POST',
+    on: (evt, cb) => {
+      if (evt === 'data') cb(Buffer.from(JSON.stringify({ pdfBase64: sampleJson.pdfBase64, pageNum: 'bad' })));
+      if (evt === 'end') cb();
+    }
+  };
+  await handleGrayscaleRequest(badPreviewReq, mockRes, '/api/grayscale/preview', 'POST');
+  assert.equal(status, 400);
+
+  status = null;
+  bodyData = '';
+  const badRangeReq = {
+    url: '/api/grayscale/convert',
+    method: 'POST',
+    on: (evt, cb) => {
+      if (evt === 'data') cb(Buffer.from(JSON.stringify({ pdfBase64: sampleJson.pdfBase64, pageRange: '99' })));
+      if (evt === 'end') cb();
+    }
+  };
+  await handleGrayscaleRequest(badRangeReq, mockRes, '/api/grayscale/convert', 'POST');
+  assert.equal(status, 400);
 });

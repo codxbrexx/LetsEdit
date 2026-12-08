@@ -113,7 +113,8 @@ export async function handleSplitMergeRequest(req, res, pathname = null, method 
 
   if (actualMethod === 'POST' && ['/api/merge/alternate', '/api/split/in-half', '/api/split/by-size', '/api/organize/pages'].includes(actualPath)) {
     try {
-      const { files, pdfBase64, fileBase64, direction, options, maxBytes, pages } = await parseJsonBody(req);
+      const body = await parseJsonBody(req);
+      const { files, pdfBase64, fileBase64, direction, options, maxBytes, pages } = body;
       if (actualPath === '/api/merge/alternate') {
         if (!Array.isArray(files) || files.length < 2 || files.some(file => !file || !hasPdfPayload(file.base64 || file.fileBase64))) {
           return sendJson(res, 400, { success: false, error: 'Provide at least two files with base64 PDF data.' });
@@ -140,8 +141,26 @@ export async function handleSplitMergeRequest(req, res, pathname = null, method 
         return sendJson(res, 200, { success: true, pdfBase64: Buffer.from(output).toString('base64'), size: output.length });
       }
       if (actualPath === '/api/split/in-half') {
-        const output = await SplitOps.splitInHalf(bytes, direction, options);
-        return sendJson(res, 200, { success: true, pdfBase64: Buffer.from(output).toString('base64'), size: output.length });
+        const splitOptions = {
+          ...(body.fraction !== undefined ? { fraction: body.fraction } : {}),
+          ...(body.rightToLeft !== undefined ? { rightToLeft: body.rightToLeft } : {}),
+          ...(body.excludePages !== undefined ? { excludePages: body.excludePages } : {}),
+          ...(body.autoExclude !== undefined ? { autoExclude: body.autoExclude } : {}),
+          ...(body.booklet !== undefined ? { booklet: body.booklet } : {}),
+          ...(body.bookletMode !== undefined ? { bookletMode: body.bookletMode } : {}),
+          ...(options && typeof options === 'object' ? options : {})
+        };
+        const output = await SplitOps.splitInHalf(bytes, direction, splitOptions);
+        const report = output.report || {};
+        return sendJson(res, 200, {
+          success: true,
+          pdfBase64: Buffer.from(output).toString('base64'),
+          size: output.length,
+          pageCount: report.outputPageCount,
+          excludedPages: report.excludedPages,
+          autoExcludedPages: report.autoExcludedPages,
+          booklet: report.booklet
+        });
       }
 
       const parts = await SplitOps.splitBySize(bytes, maxBytes);
